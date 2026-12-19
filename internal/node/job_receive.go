@@ -113,27 +113,32 @@ func (a *Node) receiveJobFiles(conn net.Conn, t *task.Task, dir string) error {
 	return nil
 }
 
-// takes a job's files after the yes; the run itself isn't built yet, so the job then ends as failed
-// whatever happens, the slot is freed and the job's folder deleted
+// takes a job's files after the yes, then runs it in the background like any task
+// the slot is freed and the job's folder deleted once the run ends, or at once if the files don't arrive
 //
-//	all files arrive          → failed, "running jobs isn't built yet"
+//	all files arrive          → the run starts; the connection can close
 //	a file is wrong or late   → failed, "job files didn't arrive", the reason in this node's log
 func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
-	defer a.taskSlot.Release()
-
 	dir, err := jobDirFor(a.cfg.DataDir, t.ID)
 	if err == nil {
-		defer os.RemoveAll(dir)
 		err = a.receiveJobFiles(conn, t, dir)
 	}
 	if err != nil {
+		if dir != "" {
+			os.RemoveAll(dir)
+		}
+		a.taskSlot.Release()
 		// the reason can name this node's folders, so it goes to the log, not to the sender
 		log.Printf("task: job %q (%s) from %s: files didn't arrive: %v", t.ID, t.Kind, label, err)
 		a.finishTask(t, db.TaskFailed, nil, "job files didn't arrive", nil)
 		return
 	}
-	log.Printf("task: job %q (%s) from %s: %d file(s) arrived", t.ID, t.Kind, label, len(t.Files))
-	a.finishTask(t, db.TaskFailed, nil, "running jobs isn't built yet", nil)
+	log.Printf("task: job %q (%s) from %s: %d file(s) arrived, running %v", t.ID, t.Kind, label, len(t.Files), t.Run)
+	a.runs.Go(func() {
+		defer a.taskSlot.Release()
+		defer os.RemoveAll(dir)
+		a.runTask(t, label)
+	})
 }
 
 // the sender's half after the yes: reads which files the peer wants and sends each from dir

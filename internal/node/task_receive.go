@@ -116,6 +116,7 @@ func (a *Node) receiveTask(
 //	hello prints "hello world", writes nothing                → done, no files, folder removed
 //	fail exits 3 after writing half a model.pt                → failed, folder removed
 //	node shuts down mid-run                                   → lost, folder removed
+//	a job: its own command runs in its job folder instead of a tasks.json entry; the rest is the same
 func (a *Node) runTask(t *task.Task, label string) {
 	outDir, err := resultsDirFor(a.cfg.DataDir, t.ID)
 	if err == nil {
@@ -127,7 +128,15 @@ func (a *Node) runTask(t *task.Task, label string) {
 		return
 	}
 
-	out, err := a.executor.Run(a.runCtx, t.Kind, t.Input, outDir)
+	var out []byte
+	if t.IsJob() {
+		var dir string
+		if dir, err = jobDirFor(a.cfg.DataDir, t.ID); err == nil {
+			out, err = a.executor.RunJob(a.runCtx, dir, t.Run, t.Input, outDir)
+		}
+	} else {
+		out, err = a.executor.Run(a.runCtx, t.Kind, t.Input, outDir)
+	}
 	if err != nil {
 		os.RemoveAll(outDir)
 		log.Printf("task: %q (kind=%s) from %s failed: %v", t.ID, t.Kind, label, err)

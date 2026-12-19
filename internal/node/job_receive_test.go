@@ -204,21 +204,58 @@ func assertJobCleanedUp(t *testing.T, n *Node, id string) {
 	}
 }
 
-// a job named like a tasks.json entry must never run that entry
-func TestAllowedJobGetsItsFilesAndIsNotRunAsATasksJSONEntry(t *testing.T) {
+// a job runs its own command in its own folder, never a tasks.json entry with the same name
+// the command reads a file it was sent and leaves a result file, like a training script
+func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	n, marker := nodeForTasks(t)
 	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
-	tk, src := senderJob(t, "write", map[string]string{"train.py": "print('hi')\n"}) // "write" is a tasks.json kind in nodeForTasks
+	tk, src := senderJob(t, "write", map[string]string{ // "write" is a tasks.json kind in nodeForTasks
+		"train.sh":   `cat data/x.txt; printf trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; pwd > "$EDGEGRID_OUTPUT_DIR/where.txt"`,
+		"data/x.txt": "epoch 1 loss 0.21\n",
+	})
+	tk.Run = []string{"sh", "train.sh"}
 
 	if err := sendJob(t, n, "friend", tk, src, 0); err != nil {
 		t.Fatalf("an allowed job was refused: %v", err)
 	}
+	n.runs.Wait()
+
 	rec := jobRow(t, n, tk.ID)
-	if rec.Status != db.TaskFailed || rec.Error != "running jobs isn't built yet" || rec.Kind != "write" {
-		t.Errorf("row = %s %q kind %q", rec.Status, rec.Error, rec.Kind)
+	if rec.Status != db.TaskDone || string(rec.Output) != "epoch 1 loss 0.21\n" || rec.Kind != "write" {
+		t.Fatalf("row = %s %q output %q kind %q", rec.Status, rec.Error, rec.Output, rec.Kind)
+	}
+	var names []string
+	for _, f := range rec.Files {
+		names = append(names, f.Name)
+	}
+	if strings.Join(names, " ") != "model.pt where.txt" {
+		t.Errorf("result files = %v", names)
+	}
+	// it ran inside runs/<task-id>/
+	jobDir, _ := jobDirFor(n.cfg.DataDir, tk.ID)
+	where, _ := os.ReadFile(filepath.Join(n.ResultsDir(tk.ID), "where.txt"))
+	if strings.TrimSpace(string(where)) != jobDir {
+		t.Errorf("ran in %q, want %q", strings.TrimSpace(string(where)), jobDir)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("the tasks.json entry ran for a job")
+	}
+	assertJobCleanedUp(t, n, tk.ID)
+}
+
+func TestJobWhoseCommandFailsIsFailed(t *testing.T) {
+	n, _ := nodeForTasks(t)
+	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+	tk, src := senderJob(t, "train-mnist", map[string]string{"train.sh": "echo boom >&2; exit 3"})
+	tk.Run = []string{"sh", "train.sh"}
+
+	if err := sendJob(t, n, "friend", tk, src, 0); err != nil {
+		t.Fatal(err)
+	}
+	n.runs.Wait()
+	rec := jobRow(t, n, tk.ID)
+	if rec.Status != db.TaskFailed || !strings.Contains(rec.Error, "exit status 3") || !strings.Contains(rec.Error, "boom") {
+		t.Errorf("row = %s %q", rec.Status, rec.Error)
 	}
 	assertJobCleanedUp(t, n, tk.ID)
 }
