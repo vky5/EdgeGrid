@@ -41,9 +41,83 @@ func CheckJobPath(path string) error {
 		// SafeName changes anything risky, so a part that comes back different is refused
 		if part == "" || blob.SafeName(part) != part {
 			return fmt.Errorf("task: unsafe file path %q", path)
-		}
+			}
 	}
 	return nil
+}
+
+// checks a job's file list before the receiver says yes: safe paths, each listed once, sane sizes and hashes
+// two paths that differ only in case are refused, since Windows and macOS would save them as one file
+//
+//	[train.py data/x.bin]                  → nil
+//	[train.py train.py]                    → "task: file \"train.py\" listed twice"
+//	[Data/x.bin data/x.bin]                → "task: files \"Data/x.bin\" and \"data/x.bin\" differ only in case"
+//	[../x]                                 → "task: unsafe file path \"../x\""
+//	size -1                                → "task: file \"train.py\" has negative size -1"
+//	sha256 "abc"                           → "task: file \"train.py\" has a bad sha256 \"abc\""
+func checkJobFiles(files []JobFile) error {
+	byFolded := make(map[string]string, len(files))
+	for _, f := range files {
+		if err := CheckJobPath(f.Path); err != nil {
+			return err
+		}
+		if f.Size < 0 {
+			return fmt.Errorf("task: file %q has negative size %d", f.Path, f.Size)
+		}
+		if b, err := hex.DecodeString(f.SHA256); err != nil || len(b) != sha256.Size {
+			return fmt.Errorf("task: file %q has a bad sha256 %q", f.Path, f.SHA256)
+		}
+		folded := strings.ToLower(f.Path)
+		if other, ok := byFolded[folded]; ok {
+			if other == f.Path {
+				return fmt.Errorf("task: file %q listed twice", f.Path)
+			}
+			return fmt.Errorf("task: files %q and %q differ only in case", other, f.Path)
+		}
+		byFolded[folded] = f.Path
+	}
+	return nil
+}
+
+// the receiver's list of a job's files to send, right after its yes
+// for now always every file, since the receiver keeps nothing between attempts; a retry will ask only for missing ones
+//
+//	{"want":["train.py","data/MNIST/raw/train-images-idx3-ubyte"]}
+type jobWant struct {
+	Want []string `json:"want"`
+}
+
+// the receiver's half, after the yes: says which files to send
+func WriteJobWant(w io.Writer, want []string) error {
+	return writeTaskFrame(w, jobWireVersion, jobWant{Want: want})
+}
+
+// the sender's half, after the yes: reads which files to send, each one listed in the offer and only once
+//
+//	offer [train.py data/x.bin], want [data/x.bin train.py]   → [data/x.bin train.py]
+//	want []                                                   → [], nothing to send
+//	want [secret.txt]                                         → "task: wanted file \"secret.txt\" is not in the offer"
+//	want [train.py train.py]                                  → "task: file \"train.py\" wanted twice"
+func ReadJobWant(r io.Reader, files []JobFile) ([]string, error) {
+	var msg jobWant
+	if err := readTaskFrame(r, &msg); err != nil {
+		return nil, err
+	}
+	offered := make(map[string]bool, len(files))
+	for _, f := range files {
+		offered[f.Path] = true
+	}
+	seen := make(map[string]bool, len(msg.Want))
+	for _, p := range msg.Want {
+		if !offered[p] {
+			return nil, fmt.Errorf("task: wanted file %q is not in the offer", p)
+		}
+		if seen[p] {
+			return nil, fmt.Errorf("task: file %q wanted twice", p)
+		}
+		seen[p] = true
+	}
+	return msg.Want, nil
 }
 
 // lists a job folder on the sender: every file to send, with its size and hash

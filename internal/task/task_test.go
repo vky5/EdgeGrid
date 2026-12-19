@@ -194,7 +194,7 @@ func TestReadTaskRejectsGarbledBody(t *testing.T) {
 
 func TestReadTaskRejectsAWrongVersionBeforeReadingTheBody(t *testing.T) {
 	var buf bytes.Buffer
-	buf.Write(header(taskWireVersion+1, maxTaskSize*10)) // huge length, never read
+	buf.Write(header(jobWireVersion+1, maxTaskSize*10)) // huge length, never read
 	buf.WriteString("garbage that must never be touched")
 
 	_, err := ReadTask(&buf)
@@ -217,7 +217,7 @@ func TestProcessTaskRefusesAWrongVersionInsteadOfHanging(t *testing.T) {
 	// a header with the wrong version, written by hand
 	// the body is never read, so this write waits until the deferred Close
 	go func() {
-		_, _ = dispatcher.Write(append(header(taskWireVersion+1, 2), []byte("{}")...))
+		_, _ = dispatcher.Write(append(header(jobWireVersion+1, 2), []byte("{}")...))
 	}()
 
 	err := ReadVerdict(dispatcher)

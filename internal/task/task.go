@@ -14,12 +14,16 @@ import (
 )
 
 // the version byte at the start of each task offer
-const taskWireVersion = 1
+// a task from the receiver's tasks.json goes as 1, so older nodes still take it; a job with its own files goes as 2
+const (
+	taskWireVersion = 1
+	jobWireVersion  = 2
+)
 
 // the biggest task offer we read, 64 KB, so a peer can't make us allocate more
 const maxTaskSize = 64 * 1024
 
-// a peer's task used a version this node doesn't speak, e.g. version 2 when we only know 1
+// a peer's task used a version this node doesn't speak, e.g. version 3 when we only know 1 and 2
 // the only read failure that still gets a refusal back; others get no answer
 var ErrUnsupportedVersion = errors.New("task: unsupported version")
 
@@ -38,13 +42,26 @@ type Requirements struct {
 //	    // edgegrid task send hello: no input, so "input" is left out
 //	{"id":"a7d40e19-5c2b-4f86-9e13-62b8d0f4c5a7","kind":"echo","requirements":{"cpu_cores":2},"input":{"x":1}}
 //	    // edgegrid task send echo '{"x":1}': the input reaches the program on stdin
+//
+//	{"id":"a7d40e19-…","kind":"train-mnist","requirements":{},
+//	 "run":["python","train.py"],
+//	 "files":[{"path":"train.py","size":4210,"sha256":"7c…"},{"path":"data/MNIST/raw/train-images-idx3-ubyte","size":47040016,"sha256":"3f…"}]}
+//	    // edgegrid task send --dir ./mnist-job --kind train-mnist -- python train.py: a job, its files come after the yes
 type Task struct {
-	ID           string       `json:"id"`
-	Kind         string       `json:"kind"` // must match with exectuor.go defintions
+	ID string `json:"id"`
+	// for a job, just its name in history and logs; otherwise the entry to run from the receiver's tasks.json
+	Kind         string       `json:"kind"`
 	Requirements Requirements `json:"requirements"`
 	// small JSON given to the run; big data goes as a file instead
 	Input json.RawMessage `json:"input,omitempty"`
+	// a job's command, run in the folder its files land in; empty for a tasks.json task
+	Run []string `json:"run,omitempty"`
+	// a job's files, sent one by one after the receiver says yes and which ones it wants
+	Files []JobFile `json:"files,omitempty"`
 }
+
+// whether this task brings its own command and files instead of naming one from tasks.json
+func (t *Task) IsJob() bool { return len(t.Run) > 0 }
 
 // builds a task with a new random ID, e.g. 3f2b8c1e-…, so nothing forgets to set one
 func New(kind string, req Requirements) (*Task, error) {
@@ -63,6 +80,9 @@ func New(kind string, req Requirements) (*Task, error) {
 //	ID: "3f2b8c1e-…", Kind: ""                 → "task: kind is empty"
 //	ID: "3f2b8c1e-…", Kind: "hello", CPUCores: -1  → "task: negative cpu_cores -1"
 //	ID: "3f2b8c1e-…", Kind: "resnet"           → nil; whether this node can run it is accept's job
+//	Run: [""]                                  → "task: run is empty"
+//	Files without Run                          → "task: files sent without a command to run"
+//	a bad file in Files                        → see checkJobFiles
 func (t *Task) Validate() error {
 	if t.ID == "" {
 		return errors.New("task: id is empty")
@@ -79,12 +99,18 @@ func (t *Task) Validate() error {
 	if t.Requirements.MemoryMB < 0 {
 		return fmt.Errorf("task: negative memory_mb %d", t.Requirements.MemoryMB)
 	}
-	return nil
+	if t.Run != nil && (len(t.Run) == 0 || t.Run[0] == "") {
+		return errors.New("task: run is empty")
+	}
+	if len(t.Files) > 0 && !t.IsJob() {
+		return errors.New("task: files sent without a command to run")
+	}
+	return checkJobFiles(t.Files)
 }
 
 // One task offer on the wire:
 //
-//	byte 0      version        (taskWireVersion)
+//	byte 0      version        (taskWireVersion, or jobWireVersion for a job)
 //	bytes 1-4   length         big-endian, of the JSON body that follows
 //	bytes 5-N   JSON body      {"id":"...","kind":"...","requirements":{...}}
 //
@@ -92,12 +118,39 @@ func (t *Task) Validate() error {
 
 // sends a task in the format above
 func WriteTask(w io.Writer, t *Task) error {
-	body, err := json.Marshal(t)
+	version := byte(taskWireVersion)
+	if t.IsJob() {
+		version = jobWireVersion
+	}
+	return writeTaskFrame(w, version, t)
+}
+
+// reads one task, checking the version before the body
+// and refusing an oversized length before making room for it
+//
+//	01 00 00 00 4e {"id":"3f2b8c1e-…","kind":"hello",…}   → the Task
+//	02 00 00 01 2c {"id":"a7d40e19-…","run":[…],…}         → the Task, a job
+//	03 …                                                    → "task: unsupported version: peer sent 3, this node speaks 1 to 2"
+//	01 00 01 11 70 …                                        → "task: length 70000 exceeds max 65536"
+func ReadTask(r io.Reader) (*Task, error) {
+	var t Task
+	if err := readTaskFrame(r, &t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// writes one frame on a task connection: version byte, 4-byte length, JSON
+func writeTaskFrame(w io.Writer, version byte, v any) error {
+	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("task: encode: %w", err)
 	}
+	if len(body) > maxTaskSize {
+		return fmt.Errorf("task: %d bytes exceeds max %d", len(body), maxTaskSize)
+	}
 	hdr := make([]byte, 5, 5+len(body))
-	hdr[0] = taskWireVersion
+	hdr[0] = version
 	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(body)))
 	if _, err := w.Write(append(hdr, body...)); err != nil {
 		return fmt.Errorf("task: write: %w", err)
@@ -105,33 +158,27 @@ func WriteTask(w io.Writer, t *Task) error {
 	return nil
 }
 
-// reads one task, checking the version before the body
-// and refusing an oversized length before making room for it
-//
-//	01 00 00 00 4e {"id":"3f2b8c1e-…","kind":"hello",…}   → the Task
-//	02 …                                                    → "task: unsupported version: peer sent 2, this node speaks 1"
-//	01 00 01 11 70 …                                        → "task: length 70000 exceeds max 65536"
-func ReadTask(r io.Reader) (*Task, error) {
+// reads one frame written by writeTaskFrame, of either version
+func readTaskFrame(r io.Reader, v any) error {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, fmt.Errorf("task: read header: %w", err)
+		return fmt.Errorf("task: read header: %w", err)
 	}
-	if hdr[0] != taskWireVersion {
-		return nil, fmt.Errorf("%w: peer sent %d, this node speaks %d", ErrUnsupportedVersion, hdr[0], taskWireVersion)
+	if hdr[0] < taskWireVersion || hdr[0] > jobWireVersion {
+		return fmt.Errorf("%w: peer sent %d, this node speaks %d to %d", ErrUnsupportedVersion, hdr[0], taskWireVersion, jobWireVersion)
 	}
 	n := binary.BigEndian.Uint32(hdr[1:5])
 	if n > maxTaskSize {
-		return nil, fmt.Errorf("task: length %d exceeds max %d", n, maxTaskSize)
+		return fmt.Errorf("task: length %d exceeds max %d", n, maxTaskSize)
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, fmt.Errorf("task: read body: %w", err)
+		return fmt.Errorf("task: read body: %w", err)
 	}
-	var t Task
-	if err := json.Unmarshal(body, &t); err != nil {
-		return nil, fmt.Errorf("task: decode: %w", err)
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("task: decode: %w", err)
 	}
-	return &t, nil
+	return nil
 }
 
 // the yes-or-no answer to an offer, the same as blob's, since a task refusal looks like a file refusal

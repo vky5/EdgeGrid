@@ -1,6 +1,7 @@
 package task
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,114 @@ func TestListJobFilesRefusesALink(t *testing.T) {
 	_, err := ListJobFiles(dir)
 	if err == nil || !strings.Contains(err.Error(), "data is a link") {
 		t.Errorf("err = %v, want a link refusal", err)
+	}
+}
+
+// a real-looking sha256 for list checks; the contents don't matter here
+const fakeSHA = "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"
+
+func jobTask(t *testing.T, files ...JobFile) *Task {
+	t.Helper()
+	tk, err := New("train-mnist", Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk.Run = []string{"python", "train.py"}
+	tk.Files = files
+	return tk
+}
+
+func TestValidateJob(t *testing.T) {
+	ok := JobFile{Path: "train.py", Size: 12, SHA256: fakeSHA}
+	cases := []struct {
+		name string
+		edit func(*Task)
+		want string // "" means valid
+	}{
+		{"job", func(*Task) {}, ""},
+		{"job without files", func(tk *Task) { tk.Files = nil }, ""},
+		{"run empty string", func(tk *Task) { tk.Run = []string{""} }, "run is empty"},
+		{"run empty list", func(tk *Task) { tk.Run = []string{} }, "run is empty"},
+		{"files without run", func(tk *Task) { tk.Run = nil }, "without a command"},
+		{"no kind", func(tk *Task) { tk.Kind = "" }, "kind is empty"},
+		{"unsafe path", func(tk *Task) { tk.Files = []JobFile{{Path: "../x", SHA256: fakeSHA}} }, "unsafe file path"},
+		{"twice", func(tk *Task) { tk.Files = []JobFile{ok, ok} }, "listed twice"},
+		{"case only", func(tk *Task) {
+			tk.Files = []JobFile{{Path: "Data/x", SHA256: fakeSHA}, {Path: "data/x", SHA256: fakeSHA}}
+		}, "differ only in case"},
+		{"negative size", func(tk *Task) { tk.Files = []JobFile{{Path: "x", Size: -1, SHA256: fakeSHA}} }, "negative size"},
+		{"short hash", func(tk *Task) { tk.Files = []JobFile{{Path: "x", SHA256: "abc"}} }, "bad sha256"},
+		{"not hex", func(tk *Task) { tk.Files = []JobFile{{Path: "x", SHA256: strings.Repeat("z", 64)}} }, "bad sha256"},
+	}
+	for _, c := range cases {
+		tk := jobTask(t, ok)
+		c.edit(tk)
+		err := tk.Validate()
+		if c.want == "" && err != nil {
+			t.Errorf("%s: err = %v, want nil", c.name, err)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err = %v, want it to contain %q", c.name, err, c.want)
+		}
+	}
+}
+
+func TestJobGoesAsVersion2AndTasksAsVersion1(t *testing.T) {
+	var buf bytes.Buffer
+	job := jobTask(t, JobFile{Path: "data/MNIST/raw/x", Size: 5, SHA256: fakeSHA})
+	if err := WriteTask(&buf, job); err != nil {
+		t.Fatal(err)
+	}
+	if v := buf.Bytes()[0]; v != jobWireVersion {
+		t.Errorf("job version = %d, want %d", v, jobWireVersion)
+	}
+	got, err := ReadTask(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsJob() || got.Kind != "train-mnist" || strings.Join(got.Run, " ") != "python train.py" || len(got.Files) != 1 || got.Files[0] != job.Files[0] {
+		t.Errorf("round trip = %+v", got)
+	}
+
+	buf.Reset()
+	hello, _ := New("hello", Requirements{})
+	if err := WriteTask(&buf, hello); err != nil {
+		t.Fatal(err)
+	}
+	if v := buf.Bytes()[0]; v != taskWireVersion {
+		t.Errorf("tasks.json task version = %d, want %d, so older nodes still take it", v, taskWireVersion)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte(`"kind":"hello"`)) || bytes.Contains(buf.Bytes(), []byte(`"run"`)) {
+		t.Errorf("tasks.json task body = %s", buf.Bytes()[5:])
+	}
+}
+
+func TestJobWant(t *testing.T) {
+	files := []JobFile{{Path: "train.py"}, {Path: "data/x.bin"}}
+	cases := []struct {
+		name string
+		want []string
+		err  string
+	}{
+		{"all, any order", []string{"data/x.bin", "train.py"}, ""},
+		{"none", []string{}, ""},
+		{"not offered", []string{"secret.txt"}, "not in the offer"},
+		{"twice", []string{"train.py", "train.py"}, "wanted twice"},
+	}
+	for _, c := range cases {
+		var buf bytes.Buffer
+		if err := WriteJobWant(&buf, c.want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadJobWant(&buf, files)
+		if c.err == "" {
+			if err != nil || strings.Join(got, " ") != strings.Join(c.want, " ") {
+				t.Errorf("%s: got %v, %v", c.name, got, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: err = %v, want it to contain %q", c.name, err, c.err)
+		}
 	}
 }
