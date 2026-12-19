@@ -1,5 +1,5 @@
 // Package tailscaleapi makes and revokes Tailscale join keys through Tailscale's API.
-// so a coordinator operator can let a new device join without inviting anyone or showing a Tailscale login
+// so this profile can let a new device join without inviting anyone or showing a Tailscale login
 package tailscaleapi
 
 import (
@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 )
 
 const apiBase = "https://api.tailscale.com/api/v2"
 
 // makes and revokes join keys with this profile's Tailscale API login
-// only ever loaded for a primary coordinator
+// loaded only when this profile has saved API credentials
 type Client struct {
 	tailnet      string
 	clientID     string
@@ -33,9 +33,9 @@ type Client struct {
 // reads the Tailscale API login from dataDir, e.g. ts_api_client_id, or returns nil if it isn't set up
 // ts_api_tag is optional here: only making keys needs it, since Tailscale wants the tag on every key; revoking doesn't
 func LoadCredentials(dataDir string) *Client {
-	id := node.LoadToken(dataDir, "ts_api_client_id")
-	secret := node.LoadToken(dataDir, "ts_api_client_secret")
-	tailnet := node.LoadToken(dataDir, "ts_api_tailnet")
+	id := profile.LoadToken(dataDir, "ts_api_client_id")
+	secret := profile.LoadToken(dataDir, "ts_api_client_secret")
+	tailnet := profile.LoadToken(dataDir, "ts_api_tailnet")
 	if id == "" || secret == "" || tailnet == "" {
 		return nil
 	}
@@ -43,7 +43,7 @@ func LoadCredentials(dataDir string) *Client {
 		tailnet:      tailnet,
 		clientID:     id,
 		clientSecret: secret,
-		tag:          node.LoadToken(dataDir, "ts_api_tag"),
+		tag:          profile.LoadToken(dataDir, "ts_api_tag"),
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
 	}
 }

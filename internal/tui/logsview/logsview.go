@@ -6,7 +6,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tui/style"
 )
 
@@ -23,7 +23,7 @@ type Model struct {
 // opens the overlay on the end of dataDir's log file, e.g. ~/.edgegrid/primary/edgegrid.log
 func New(dataDir string, width, height int) Model {
 	vp := viewport.New(width, height)
-	content, err := node.TailLog(dataDir, maxLines)
+	content, err := profile.TailLog(dataDir, maxLines)
 	if err != nil {
 		content = style.ErrorText.Render("reading logs: " + err.Error())
 	}

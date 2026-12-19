@@ -17,12 +17,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tui/style"
 )
 
 // what the user picked on the welcome screen
-// welcome runs before node.LoadConfig, so the pick still decides the data folder and needs no restart;
+// welcome runs before profile.LoadConfig, so the pick still decides the data folder and needs no restart;
 // only "/profile" later in the dashboard has to restart the process
 type WelcomeAction int
 
@@ -59,7 +59,7 @@ func profileDataDir(name string) string {
 	if name == "" {
 		return "./data"
 	}
-	root, err := node.ProfileRoot()
+	root, err := profile.Root()
 	if err != nil {
 		return "./data"
 	}
@@ -390,7 +390,7 @@ type welcomeModel struct {
 	settingsStatusSeq int
 }
 
-// shows the welcome screen until the user picks; must run before node.LoadConfig,
+// shows the welcome screen until the user picks; must run before profile.LoadConfig,
 // since picking a profile sets the data folder and LoadConfig reads it only once
 // AuthKey is "" unless pasted on the join screen, and must reach tsnet before it starts
 func RunWelcome() (choice WelcomeChoice, err error) {
@@ -412,7 +412,7 @@ type WelcomeChoice struct {
 	AuthKey     string
 }
 
-// builds the welcome screen; it touches no node state, so it's safe before node.LoadConfig
+// builds the welcome screen; it touches no node state, so it's safe before profile.LoadConfig
 func newWelcomeModel() welcomeModel {
 	ti := textinput.New()
 	ti.Placeholder = "cluster-name"
@@ -513,7 +513,7 @@ func (m welcomeModel) update(msg tea.Msg) (welcomeModel, tea.Cmd) {
 				if val != "" {
 					// a new profile goes to the same submenu, not straight to starting,
 					// so it can pick "join an existing network" and paste a key before tsnet falls back to browser login
-					if err := node.UseProfile(val); err != nil {
+					if err := profile.Use(val); err != nil {
 						m.statusMsg = "could not create profile: " + err.Error()
 						return m, nil
 					}
@@ -635,10 +635,10 @@ func (m welcomeModel) update(msg tea.Msg) (welcomeModel, tea.Cmd) {
 		} else if m.subMode == 5 {
 			switch key.String() {
 			case "y", "Y", "enter":
-				if err := node.DeleteProfile(m.selectedProfileName); err != nil {
+				if err := profile.Delete(m.selectedProfileName); err != nil {
 					m.statusMsg = "delete failed: " + err.Error()
 				}
-				m.profiles, _ = node.ListProfiles()
+				m.profiles, _ = profile.List()
 				if m.profileCursor > len(m.profiles) {
 					m.profileCursor = len(m.profiles)
 				}
@@ -892,7 +892,7 @@ func (m *welcomeModel) openProfileSettings() {
 	m.settingsFields = settingsFieldOrder
 	m.settingsVals = make(map[string]string, len(settingsFieldOrder))
 	for _, name := range settingsFieldOrder {
-		m.settingsVals[name] = node.LoadToken(dir, settingsFieldFiles[name])
+		m.settingsVals[name] = profile.LoadToken(dir, settingsFieldFiles[name])
 	}
 	if m.settingsVals["Require Approval"] == "" {
 		m.settingsVals["Require Approval"] = "false"
@@ -929,7 +929,7 @@ func (m welcomeModel) persistProfileSettings() error {
 			}
 			continue
 		}
-		if err := node.SaveToken(m.settingsDir, file, v); err != nil {
+		if err := profile.SaveToken(m.settingsDir, file, v); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
@@ -938,15 +938,15 @@ func (m welcomeModel) persistProfileSettings() error {
 
 // whether this profile has joined the tailnet before, e.g. ~/.edgegrid/primary/tailscale.ip exists
 func profileHasJoined(name string) bool {
-	return node.HasJoined(profileDataDir(name))
+	return profile.HasJoined(profileDataDir(name))
 }
 
 // whether this profile can make join keys: the same three files tailscaleapi.LoadCredentials needs
 func profileHasTailscaleAPI(name string) bool {
 	dir := profileDataDir(name)
-	return node.LoadToken(dir, "ts_api_client_id") != "" &&
-		node.LoadToken(dir, "ts_api_client_secret") != "" &&
-		node.LoadToken(dir, "ts_api_tailnet") != ""
+	return profile.LoadToken(dir, "ts_api_client_id") != "" &&
+		profile.LoadToken(dir, "ts_api_client_secret") != "" &&
+		profile.LoadToken(dir, "ts_api_tailnet") != ""
 }
 
 // the choice shown before a node's first start: new network or join one
@@ -972,7 +972,7 @@ var mainMenuOptions = []struct {
 func (m *welcomeModel) triggerSelection() tea.Cmd {
 	switch m.selectedIdx {
 	case 0:
-		m.profiles, _ = node.ListProfiles()
+		m.profiles, _ = profile.List()
 		m.profileCursor = 0
 		m.profileOffset = 0
 		m.statusMsg = ""
@@ -1004,14 +1004,14 @@ var submenuOptions = []struct {
 func (m *welcomeModel) triggerSubmenu() tea.Cmd {
 	switch m.submenuIdx {
 	case 0:
-		// "" is the default ./data, which UseProfile refuses, so set DATA_DIR instead
+		// "" is the default ./data, which profile.Use refuses, so set DATA_DIR instead
 		// or the last active profile would start; --data-dir still wins over DATA_DIR
 		if m.selectedProfileName == "" {
 			if err := os.Setenv("DATA_DIR", "./data"); err != nil {
 				m.statusMsg = "could not select default data dir: " + err.Error()
 				return nil
 			}
-		} else if err := node.UseProfile(m.selectedProfileName); err != nil {
+		} else if err := profile.Use(m.selectedProfileName); err != nil {
 			m.statusMsg = "could not switch profile: " + err.Error()
 			return nil
 		}
@@ -1140,14 +1140,14 @@ func renderProfileSelect(m welcomeModel, width int) string {
 
 		// show whether the profile has a node ID and a Tailscale API login (which adds the Tokens tab)
 		var tags []string
-		if node.LoadToken(dirPath, "node.id") != "" {
+		if profile.LoadToken(dirPath, "node.id") != "" {
 			tags = append(tags, lipgloss.NewStyle().Foreground(lipgloss.Color("42")).Render("[node id]"))
 		} else {
 			tags = append(tags, style.Help.Render("[new]"))
 		}
-		if node.LoadToken(dirPath, "ts_api_client_id") != "" &&
-			node.LoadToken(dirPath, "ts_api_client_secret") != "" &&
-			node.LoadToken(dirPath, "ts_api_tailnet") != "" {
+		if profile.LoadToken(dirPath, "ts_api_client_id") != "" &&
+			profile.LoadToken(dirPath, "ts_api_client_secret") != "" &&
+			profile.LoadToken(dirPath, "ts_api_tailnet") != "" {
 			tags = append(tags, lipgloss.NewStyle().Foreground(style.Accent).Render("[ts api]"))
 		}
 

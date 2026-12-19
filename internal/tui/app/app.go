@@ -14,7 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"tailscale.com/client/local"
 
-	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tailscaleapi"
 	"github.com/edgegrid/edgegrid/internal/tui/cmdbar"
 	"github.com/edgegrid/edgegrid/internal/tui/dashboard"
@@ -44,7 +44,7 @@ type App struct {
 }
 
 // builds the TUI for a node already on the tailnet; tsClient is nil without a Tailscale API login, so no Tokens tab
-// profileName comes from the caller and is never read again from node.ActiveProfile():
+// profileName comes from the caller and is never read again from profile.Active():
 // that file is shared by every edgegrid on the machine, so another process may switch it mid-run
 func New(nodeID, tailscaleIP, dataDir, profileName, hostname string, tsClient *tailscaleapi.Client, lc *local.Client, send dashboard.SendFunc, transfers dashboard.TransfersFunc) App {
 	return App{
@@ -59,12 +59,6 @@ func New(nodeID, tailscaleIP, dataDir, profileName, hostname string, tsClient *t
 // connects the Peers tab to who may send this node files
 func (a App) WithTrust(t dashboard.TrustFuncs) App {
 	a.dashboard = a.dashboard.WithTrust(t)
-	return a
-}
-
-// connects the Peers tab to who may send this node tasks, and to sending tasks
-func (a App) WithTasks(t dashboard.TaskFuncs) App {
-	a.dashboard = a.dashboard.WithTasks(t)
 	return a
 }
 
@@ -165,7 +159,7 @@ func (a App) runCommand(command string) (tea.Model, tea.Cmd) {
 	command = strings.TrimPrefix(command, "/")
 
 	if name, ok := strings.CutPrefix(command, "profile "); ok {
-		if name = strings.TrimSpace(name); name != "" && node.UseProfile(name) == nil {
+		if name = strings.TrimSpace(name); name != "" && profile.Use(name) == nil {
 			a.restartProfile = name
 			return a, tea.Quit
 		}

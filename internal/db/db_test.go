@@ -177,11 +177,11 @@ func TestConcurrentWritesWaitInsteadOfFailing(t *testing.T) {
 	for i := range 40 {
 		wg.Go(func() {
 			id := fmt.Sprintf("t%d", i)
-			if err := s.RecordTaskStart(RoleSent, id, "p", "h", "k"); err != nil {
+			if err := s.RecordJobStart(RoleSent, id, "p", "h", "k"); err != nil {
 				errs <- err
 				return
 			}
-			if err := s.RecordTaskFinish(RoleSent, id, TaskDone, []byte("ok"), "", nil); err != nil {
+			if err := s.RecordJobFinish(RoleSent, id, JobDone, []byte("ok"), "", nil); err != nil {
 				errs <- err
 			}
 		})
@@ -190,5 +190,35 @@ func TestConcurrentWritesWaitInsteadOfFailing(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+// a database from before the rename has a tasks table; opening it renames it to jobs and keeps the rows
+func TestOpenRenamesTheTasksTableAndKeepsItsRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range migrations[:2] {
+		if _, err := old.Exec(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := old.Exec(`PRAGMA user_version = 2;
+		INSERT INTO tasks (task_id, role, peer_id, peer_hostname, kind, status, started_at)
+		VALUES ('3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38', 'sent', 'nPvV3wCNTRL', 'bravo', 'train-mnist', 'done', 1797695745)`); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	rec, err := s.Job(RoleSent, "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38")
+	if err != nil || rec.Kind != "train-mnist" || rec.Status != JobDone || rec.PeerHostname != "bravo" {
+		t.Errorf("row after the rename = %+v, %v", rec, err)
 	}
 }

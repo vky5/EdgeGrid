@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tui/style"
 )
 
@@ -24,7 +25,7 @@ type bootEvent struct {
 // starts the node behind a progress screen and returns once it is up or has failed
 // tsnet can wait forever for a browser login, and with logs going to a file
 // the login link was hidden, so without this screen the terminal looked hung
-func RunBoot(ctx context.Context, cfg *node.Config) (*node.Node, func() error, error) {
+func RunBoot(ctx context.Context, cfg *profile.Config) (*node.Node, func() error, error) {
 	events := make(chan bootEvent, 64)
 
 	go func() {

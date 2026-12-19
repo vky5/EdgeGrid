@@ -76,13 +76,6 @@ func (d Dashboard) WithTrust(t TrustFuncs) Dashboard {
 	return d
 }
 
-// connects the Peers tab to who may send this node tasks, and to sending tasks
-func (d Dashboard) WithTasks(t TaskFuncs) Dashboard {
-	d.peers.tasks = t
-	d.peers = d.peers.refresh()
-	return d
-}
-
 // connects the History tab to this node's transfer database
 func (d Dashboard) WithHistory(h HistoryFuncs) Dashboard {
 	d.history.funcs = h

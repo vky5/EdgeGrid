@@ -1,5 +1,5 @@
-// Package node is one EdgeGrid node: it joins the tailnet, talks to peers,
-// and sends and receives files and tasks.
+// Package node is one EdgeGrid node: it joins the tailnet, holds the profile's database,
+// and hands each peer connection to the feature registered for it with Handle, e.g. blob or job.
 package node
 
 import (
@@ -13,7 +13,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/executor"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 )
@@ -23,11 +23,11 @@ const historyFile = "edgegrid.db"
 
 func NewWithLogging(
 	ctx context.Context,
-	cfg *Config,
+	cfg *profile.Config,
 	onProgress func(string),
 	tuiMode bool,
 ) (*Node, func() error, error) {
-	closeLog, err := SetupLog(cfg.DataDir, tuiMode)
+	closeLog, err := profile.SetupLog(cfg.DataDir, tuiMode)
 	if err != nil {
 		log.Printf("warning: could not open log file, logging to stdout only: %v", err)
 		closeLog = func() error { return nil }
@@ -40,28 +40,32 @@ func NewWithLogging(
 	return nodeAgent, closeLog, nil
 }
 
-// one running EdgeGrid node: its tailnet connection, database and task runner
+// one running EdgeGrid node: its tailnet connection, database and the handlers features registered
 type Node struct {
-	cfg         *Config
+	cfg         *profile.Config
 	tsnetServer *tsnet.Server
 	tailscaleIP string
 	nodeID      string
 
 	closeOnce sync.Once
-	lock      *profileLock // this profile's lock, held until Close
-	transfers registry
-	taskSlot  TaskSlot
-	// task IDs whose result files are downloading right now, so two goroutines never fetch the same task
-	// the two ways that can happen are written out on fetchResultFiles
-	fetching sync.Map
-
-	executor *executor.Executor
-	runCtx   context.Context // cancelled by Close, which kills any running task
-	stopRuns context.CancelFunc
-	runs     sync.WaitGroup // Close waits on this so no task outlives the node
-
-	// the local database of transfers and tasks, nil if it never opened
+	lock      *profile.Lock // this profile's lock, held until Close
+	// the local database of transfers and jobs, nil if it never opened
 	history *db.Store
+
+	// what to run for each intent a peer connects with, set by Handle
+	handlers map[discovery.IntentType]Handler
+}
+
+// the profile's data folder, e.g. ~/.edgegrid/primary
+func (a *Node) DataDir() string { return a.cfg.DataDir }
+
+// the local database of transfers and jobs, or nil if it didn't open; features then skip recording
+func (a *Node) DB() *db.Store { return a.history }
+
+// a node that never joins the tailnet, only its folder and database; for tests of the features on top
+// Open and Start don't work on it
+func Local(dataDir string, store *db.Store) *Node {
+	return &Node{cfg: &profile.Config{DataDir: dataDir}, history: store}
 }
 
 // this node's Tailscale IPv4 address, e.g. 100.x.y.z, or "" if tsnet is not running
@@ -96,17 +100,17 @@ func (a *Node) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 const dialTimeout = 15 * time.Second
 
 // joins the tailnet and builds the Node
-func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, error) {
+func New(ctx context.Context, cfg *profile.Config, onProgress func(string)) (*Node, error) {
 	// one EdgeGrid per profile, taken before anything touches the profile's folder
-	// so a second one can't share its Tailscale identity or mark its running tasks lost
-	lock, err := lockProfile(cfg.DataDir)
+	// so a second one can't share its Tailscale identity or mark its running jobs lost
+	lock, err := profile.TakeLock(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	started := false
 	defer func() {
 		if !started {
-			lock.release()
+			lock.Release()
 		}
 	}()
 
@@ -138,7 +142,7 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 
 	// Persist tailscale IP for this node
 	if ip4.IsValid() {
-		if err := SaveToken(cfg.DataDir, "tailscale.ip", ip4.String()); err != nil {
+		if err := profile.SaveToken(cfg.DataDir, "tailscale.ip", ip4.String()); err != nil {
 			log.Printf("warning: could not save tailscale ip: %v", err)
 		}
 	}
@@ -154,17 +158,16 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 		// a node that can't record history should still send and receive files
 		log.Printf("warning: could not open history database, transfers will not be recorded: %v", err)
 	} else {
-		// mark what a crash left half-done: transfers as interrupted, tasks as lost
+		// mark what a crash left half-done: transfers as interrupted, jobs as lost
 		// two separate steps, so one failing doesn't skip the other
 		if err := history.ReconcileStaleTransfers(); err != nil {
 			log.Printf("warning: could not reconcile stale transfer records: %v", err)
 		}
-		if err := history.ReconcileStaleTasks(); err != nil {
-			log.Printf("warning: could not reconcile stale task records: %v", err)
+		if err := history.ReconcileStaleJobs(); err != nil {
+			log.Printf("warning: could not reconcile stale job records: %v", err)
 		}
 	}
 
-	runCtx, stopRuns := context.WithCancel(context.Background())
 	started = true
 	return &Node{
 		lock:        lock,
@@ -173,9 +176,6 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 		tailscaleIP: ip4.String(),
 		nodeID:      ident.NodeID,
 		history:     history,
-		executor:    loadExecutor(cfg.DataDir),
-		runCtx:      runCtx,
-		stopRuns:    stopRuns,
 	}, nil
 }
 
@@ -210,13 +210,11 @@ func (a *Node) Start(ctx context.Context) error {
 			continue
 		}
 		go func(p discovery.Peer) {
-			if err := a.dialAndGreet(ctx, p, a.selfHello(discovery.IntentHello)); err != nil {
+			if err := a.dialAndGreet(ctx, p); err != nil {
 				log.Printf("discovery: dial %s: %v", p.Hostname, err)
 			}
 		}(p)
 	}
-
-	a.startTaskChecks(ctx)
 
 	log.Println("starting EdgeGrid services")
 	<-ctx.Done()
@@ -224,12 +222,10 @@ func (a *Node) Start(ctx context.Context) error {
 }
 
 // shuts the node down; calling it again does nothing
-// so the background runner and the caller's defer can both call it
+// so the background runner and the caller's defer can both call it; close a job.Runner first
 func (a *Node) Close() {
 	a.closeOnce.Do(func() {
 		log.Println("shutting down EdgeGrid services")
-		a.stopRuns()
-		a.runs.Wait()
 		if a.tsnetServer != nil {
 			if err := a.tsnetServer.Close(); err != nil {
 				log.Printf("closing tsnet server: %v", err)
@@ -240,6 +236,6 @@ func (a *Node) Close() {
 				log.Printf("closing history database: %v", err)
 			}
 		}
-		a.lock.release() // last, once nothing uses the profile's folder any more
+		a.lock.Release() // last, once nothing uses the profile's folder any more
 	})
 }

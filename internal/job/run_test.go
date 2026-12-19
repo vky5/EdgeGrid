@@ -1,0 +1,137 @@
+package job
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// runs command once in a fresh folder, the way a job runs
+func run(t *testing.T, ctx context.Context, outDir string, command ...string) ([]byte, error) {
+	t.Helper()
+	return runCommand(ctx, t.TempDir(), command, outDir)
+}
+
+func TestRunReturnsStdout(t *testing.T) {
+	out, err := run(t, context.Background(), "", "echo", "hello world")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "hello world\n" {
+		t.Errorf("out = %q, want %q", out, "hello world\n")
+	}
+}
+
+func TestRunReportsAFailingProcessWithItsStderr(t *testing.T) {
+	_, err := run(t, context.Background(), "", "sh", "-c", "echo boom >&2; exit 3")
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v, want a failure that includes stderr", err)
+	}
+}
+
+func TestRunIsKilledWhenTheContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := run(t, ctx, "", "sleep", "30")
+	if err == nil {
+		t.Fatal("a cancelled run reported success")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("run took %v after cancellation, want it killed", took)
+	}
+}
+
+func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
+	// 2 MB of zeros, then a last line: the zeros at the start are dropped, the last line survives
+
+	out, err := run(t, context.Background(), "", "sh", "-c", "head -c 2000000 /dev/zero; echo test accuracy 0.9871")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != maxOutput || !strings.HasSuffix(string(out), "test accuracy 0.9871\n") {
+		t.Errorf("got %d bytes ending %q, want the last %d bytes", len(out), out[max(0, len(out)-30):], maxOutput)
+	}
+}
+
+func TestFailedRunShowsTheEndOfItsErrors(t *testing.T) {
+	// 10 KB of noise on stderr, then the line that says what broke
+
+	_, err := run(t, context.Background(), "", "sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; echo 'ValueError: bad shape' >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), "ValueError: bad shape") {
+		t.Errorf("err = %.200v…, want the last line of stderr in it", err)
+	}
+}
+
+func TestTailBuffer(t *testing.T) {
+	b := &tailBuffer{limit: 10}
+	b.Write([]byte("hello "))
+	b.Write([]byte("world, bye\n"))
+	if got := b.String(); got != "orld, bye\n" {
+		t.Errorf("got %q", got)
+	}
+	small := &tailBuffer{limit: 10}
+	small.Write([]byte("hi\n"))
+	if got := small.String(); got != "hi\n" {
+		t.Errorf("got %q", got)
+	}
+	// many small writes past twice the limit still end with the last 10 bytes
+	many := &tailBuffer{limit: 10}
+	for i := 0; i < 100; i++ {
+		many.Write([]byte{byte('a' + i%26)})
+	}
+	if got := many.String(); got != "mnopqrstuv" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestRunTellsTheProgramWhereToSaveFiles(t *testing.T) {
+	outDir := filepath.Join(t.TempDir(), "results", "a7d40e19")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, context.Background(), outDir, "sh", "-c", `echo trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; echo done`)
+	if err != nil || string(out) != "done\n" {
+		t.Fatalf("out %q, err %v", out, err)
+	}
+	b, err := os.ReadFile(filepath.Join(outDir, "model.pt"))
+	if err != nil || string(b) != "trained\n" {
+		t.Errorf("model.pt = %q, %v; want it kept in outDir", b, err)
+	}
+}
+
+func TestRunWithoutOutDirSetsNoVariable(t *testing.T) {
+	t.Setenv(OutputDirEnv, "") // the node's own environment shouldn't leak a value into the test
+	out, err := run(t, context.Background(), "", "sh", "-c", `echo "[$EDGEGRID_OUTPUT_DIR]"`)
+	if err != nil || string(out) != "[]\n" {
+		t.Errorf("out %q, err %v", out, err)
+	}
+}
+
+func TestRunRunsInItsFolderWithTheOutputDir(t *testing.T) {
+	dir, outDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCommand(t.Context(), dir, []string{"sh", "job.sh"}, outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := dir + "\n" + outDir + "\n"; string(out) != want {
+		t.Errorf("out = %q, want %q", out, want)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the job folder is the caller's to delete: %v", err)
+	}
+}
+
+func TestRunWithoutACommand(t *testing.T) {
+	if _, err := runCommand(t.Context(), t.TempDir(), nil, ""); err == nil {
+		t.Error("ran an empty command")
+	}
+}
