@@ -9,15 +9,15 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 func TestCheckJobSpace(t *testing.T) {
 	const mib = 1 << 20
-	files := func(sizes ...int64) []task.JobFile {
-		var out []task.JobFile
+	files := func(sizes ...int64) []job.File {
+		var out []job.File
 		for _, s := range sizes {
-			out = append(out, task.JobFile{Size: s})
+			out = append(out, job.File{Size: s})
 		}
 		return out
 	}
@@ -25,7 +25,7 @@ func TestCheckJobSpace(t *testing.T) {
 		name  string
 		free  uint64
 		cap   string // max_blob_bytes, "" for the 10 GB default
-		files []task.JobFile
+		files []job.File
 		want  string // "" means accepted
 	}{
 		{"fits", 2 << 30, "", files(50*mib, 2*mib, 512), ""},
@@ -55,7 +55,7 @@ func TestCheckJobSpace(t *testing.T) {
 
 // the space check runs after the job ACL, so a stranger never learns how full this disk is
 func TestJobSpaceIsCheckedOnlyForAllowedPeers(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	withFreeSpace(t, 0)
 
 	err := offerJob(t, n, "stranger", "train")
@@ -70,8 +70,8 @@ func TestJobSpaceIsCheckedOnlyForAllowedPeers(t *testing.T) {
 	}
 }
 
-// a job folder on the sender, listed the way task send --dir lists it
-func senderJob(t *testing.T, kind string, files map[string]string) (*task.Task, string) {
+// a job folder on the sender, listed the way job send --dir lists it
+func senderJob(t *testing.T, kind string, files map[string]string) (*job.Job, string) {
 	t.Helper()
 	dir := t.TempDir()
 	for p, body := range files {
@@ -83,11 +83,11 @@ func senderJob(t *testing.T, kind string, files map[string]string) (*task.Task, 
 			t.Fatal(err)
 		}
 	}
-	list, err := task.ListJobFiles(dir)
+	list, err := job.ListFiles(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, err := task.New(kind, []string{"true"})
+	tk, err := job.New(kind, []string{"true"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +98,9 @@ func senderJob(t *testing.T, kind string, files map[string]string) (*task.Task, 
 
 // the sender's side after the yes: reads want and sends each file from dir
 // stopAfter > 0 hangs up after that many files
-func sendJobFiles(t *testing.T, conn net.Conn, tk *task.Task, dir string, stopAfter int) {
+func sendJobFiles(t *testing.T, conn net.Conn, tk *job.Job, dir string, stopAfter int) {
 	t.Helper()
-	want, err := task.ReadJobWant(conn, tk.Files)
+	want, err := job.ReadWant(conn, tk.Files)
 	if err != nil {
 		t.Errorf("read want: %v", err)
 		return
@@ -122,15 +122,15 @@ func sendJobFiles(t *testing.T, conn net.Conn, tk *task.Task, dir string, stopAf
 }
 
 // offers a job through the real handlePeer path, then sends its files the way the sender will
-func sendJob(t *testing.T, n *Node, stableID string, tk *task.Task, dir string, stopAfter int) error {
+func sendJob(t *testing.T, n *Node, stableID string, tk *job.Job, dir string, stopAfter int) error {
 	t.Helper()
 	sender, receiver := net.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		n.handlePeer(peerWho(stableID), taskHello(), receiver)
+		n.handlePeer(peerWho(stableID), jobHello(), receiver)
 	}()
-	err := task.Offer(sender, tk)
+	err := job.Offer(sender, tk)
 	if err == nil {
 		sendJobFiles(t, sender, tk, dir, stopAfter)
 	}
@@ -181,9 +181,9 @@ func TestReceiveJobFilesSavesEachFileUnderItsPath(t *testing.T) {
 	}
 }
 
-func jobRow(t *testing.T, n *Node, id string) db.TaskRecord {
+func jobRow(t *testing.T, n *Node, id string) db.JobRecord {
 	t.Helper()
-	rec, err := n.history.Task(db.RoleReceived, id)
+	rec, err := n.history.Job(db.RoleReceived, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,10 @@ func jobRow(t *testing.T, n *Node, id string) db.TaskRecord {
 // checks the slot is free and the job's folder is gone
 func assertJobCleanedUp(t *testing.T, n *Node, id string) {
 	t.Helper()
-	if !n.taskSlot.TryClaim() {
+	if !n.jobSlot.TryClaim() {
 		t.Error("the slot is still claimed")
 	} else {
-		n.taskSlot.Release()
+		n.jobSlot.Release()
 	}
 	dir, _ := jobDirFor(n.cfg.DataDir, id)
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
@@ -207,7 +207,7 @@ func assertJobCleanedUp(t *testing.T, n *Node, id string) {
 // a job runs its own command in its own folder
 // the command reads a file it was sent and leaves a result file, like a training script
 func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
 	tk, src := senderJob(t, "train-mnist", map[string]string{
 		"train.sh":   `cat data/x.txt; printf trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; pwd > "$EDGEGRID_OUTPUT_DIR/where.txt"`,
@@ -221,7 +221,7 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	n.runs.Wait()
 
 	rec := jobRow(t, n, tk.ID)
-	if rec.Status != db.TaskDone || string(rec.Output) != "epoch 1 loss 0.21\n" || rec.Kind != "train-mnist" {
+	if rec.Status != db.JobDone || string(rec.Output) != "epoch 1 loss 0.21\n" || rec.Kind != "train-mnist" {
 		t.Fatalf("row = %s %q output %q kind %q", rec.Status, rec.Error, rec.Output, rec.Kind)
 	}
 	var names []string
@@ -231,7 +231,7 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	if strings.Join(names, " ") != "model.pt where.txt" {
 		t.Errorf("result files = %v", names)
 	}
-	// it ran inside runs/<task-id>/
+	// it ran inside runs/<job-id>/
 	jobDir, _ := jobDirFor(n.cfg.DataDir, tk.ID)
 	where, _ := os.ReadFile(filepath.Join(n.ResultsDir(tk.ID), "where.txt"))
 	if strings.TrimSpace(string(where)) != jobDir {
@@ -241,7 +241,7 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 }
 
 func TestJobWhoseCommandFailsIsFailed(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
 	tk, src := senderJob(t, "train-mnist", map[string]string{"train.sh": "echo boom >&2; exit 3"})
 	tk.Run = []string{"sh", "train.sh"}
@@ -251,7 +251,7 @@ func TestJobWhoseCommandFailsIsFailed(t *testing.T) {
 	}
 	n.runs.Wait()
 	rec := jobRow(t, n, tk.ID)
-	if rec.Status != db.TaskFailed || !strings.Contains(rec.Error, "exit status 3") || !strings.Contains(rec.Error, "boom") {
+	if rec.Status != db.JobFailed || !strings.Contains(rec.Error, "exit status 3") || !strings.Contains(rec.Error, "boom") {
 		t.Errorf("row = %s %q", rec.Status, rec.Error)
 	}
 	assertJobCleanedUp(t, n, tk.ID)
@@ -269,7 +269,7 @@ func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
 		{"the sender hangs up after one file", func(string) {}, 1},
 	}
 	for _, c := range cases {
-		n, _ := nodeForTasks(t)
+		n, _ := nodeForJobs(t)
 		mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
 		tk, src := senderJob(t, "train-mnist", map[string]string{"data/x.bin": "data", "train.py": "print('hi')\n"})
 		c.tamper(src)
@@ -277,7 +277,7 @@ func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
 		if err := sendJob(t, n, "friend", tk, src, c.stop); err != nil {
 			t.Fatalf("%s: offer refused: %v", c.name, err)
 		}
-		if rec := jobRow(t, n, tk.ID); rec.Status != db.TaskFailed || rec.Error != "job files didn't arrive" {
+		if rec := jobRow(t, n, tk.ID); rec.Status != db.JobFailed || rec.Error != "job files didn't arrive" {
 			t.Errorf("%s: row = %s %q", c.name, rec.Status, rec.Error)
 		}
 		assertJobCleanedUp(t, n, tk.ID)
@@ -285,7 +285,7 @@ func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
 }
 
 // A's sendJobFiles against B's receiveJobFiles, both real
-func pipeJob(t *testing.T, tk *task.Task, src string) (sendErr, recvErr error, dest string) {
+func pipeJob(t *testing.T, tk *job.Job, src string) (sendErr, recvErr error, dest string) {
 	t.Helper()
 	a, b := nodeWithDir(t), nodeWithDir(t)
 	dest, err := jobDirFor(b.cfg.DataDir, tk.ID)
@@ -332,9 +332,9 @@ func TestSendJobFilesSaysWhichFileChanged(t *testing.T) {
 	}
 }
 
-func TestDispatchJobRefusesATaskWithoutACommand(t *testing.T) {
+func TestDispatchJobRefusesAJobWithoutACommand(t *testing.T) {
 	n := nodeWithDir(t)
-	hello := &task.Task{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
+	hello := &job.Job{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
 	if _, err := n.DispatchJob(t.Context(), nil, hello, t.TempDir()); err == nil || !strings.Contains(err.Error(), "run is empty") {
 		t.Errorf("DispatchJob(hello) err = %v", err)
 	}

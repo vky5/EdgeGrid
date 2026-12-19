@@ -44,8 +44,19 @@ CREATE INDEX idx_tasks_started_at ON tasks(started_at);
 CREATE INDEX idx_tasks_next_check_at ON tasks(next_check_at);
 `
 
+// table layout version 3: tasks became jobs, so the table, its id column and its indexes are renamed
+// rows from version 2 are kept as they are
+const jobsRename = `
+ALTER TABLE tasks RENAME TO jobs;
+ALTER TABLE jobs RENAME COLUMN task_id TO job_id;
+DROP INDEX idx_tasks_started_at;
+DROP INDEX idx_tasks_next_check_at;
+CREATE INDEX idx_jobs_started_at ON jobs(started_at);
+CREATE INDEX idx_jobs_next_check_at ON jobs(next_check_at);
+`
+
 // each step upgrades the tables one version, e.g. step 0 goes from 0 to 1
-var migrations = []string{transfersSchema, tasksSchema}
+var migrations = []string{transfersSchema, tasksSchema, jobsRename}
 
 // brings a new or existing database up to the current table layout
 // a new file reads as version 0, so every step runs

@@ -14,7 +14,7 @@ import (
 // it becomes a filename, so anything else is refused
 var stableIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 
-// one peer's saved decision, from either the file or the task ACL
+// one peer's saved decision, from either the file or the job ACL
 //
 //	// ~/.edgegrid/primary/acl/nPvV3wCNTRL holds allow=true, hostname=bravo, decided=2026-11-20T09:15:00Z
 //	ACLEntry{StableID: "nPvV3wCNTRL", Allow: true, Hostname: "bravo", Decided: 2026-11-20 09:15 UTC}

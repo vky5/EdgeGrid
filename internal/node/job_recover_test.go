@@ -8,7 +8,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 func TestCheckWaitDoublesUpToADay(t *testing.T) {
@@ -24,7 +24,7 @@ func TestCheckWaitDoublesUpToADay(t *testing.T) {
 		7:   21*time.Hour + 20*time.Minute,
 		8:   24 * time.Hour,
 		9:   24 * time.Hour,
-		500: 24 * time.Hour, // a task checked daily for over a year
+		500: 24 * time.Hour, // a job checked daily for over a year
 	}
 	for attempts, want := range cases {
 		if got := checkWait(attempts); got != want {
@@ -54,15 +54,15 @@ func TestShouldGiveUpAfterSevenDays(t *testing.T) {
 	}
 }
 
-// the node that ran the task in these tests
+// the node that ran the job in these tests
 var bravo = discovery.Peer{ID: "bravo-id", Hostname: "bravo", Online: true}
 
-// records a task sent to bravo and returns its row, made age old, e.g. 8 days
-func sentRow(t *testing.T, n *Node, age time.Duration) db.TaskRecord {
+// records a job sent to bravo and returns its row, made age old, e.g. 8 days
+func sentRow(t *testing.T, n *Node, age time.Duration) db.JobRecord {
 	t.Helper()
-	tk, _ := task.New("slow", []string{"true"})
-	n.recordSentTask(tk, bravo)
-	rec, err := n.history.Task(db.RoleSent, tk.ID)
+	tk, _ := job.New("slow", []string{"true"})
+	n.recordSentJob(tk, bravo)
+	rec, err := n.history.Job(db.RoleSent, tk.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,41 +71,41 @@ func sentRow(t *testing.T, n *Node, age time.Duration) db.TaskRecord {
 }
 
 // a fake ask that always gives resp and err, and counts its calls
-func answers(resp task.ResultResponse, err error) (askFunc, *int) {
+func answers(resp job.ResultResponse, err error) (askFunc, *int) {
 	calls := 0
-	return func(context.Context, discovery.Peer, string) (task.ResultResponse, error) {
+	return func(context.Context, discovery.Peer, string) (job.ResultResponse, error) {
 		calls++
 		return resp, err
 	}, &calls
 }
 
 // the sent row for rec as it is in the database now
-func rowAfter(t *testing.T, n *Node, rec db.TaskRecord) db.TaskRecord {
+func rowAfter(t *testing.T, n *Node, rec db.JobRecord) db.JobRecord {
 	t.Helper()
-	got, err := n.history.Task(db.RoleSent, rec.TaskID)
+	got, err := n.history.Job(db.RoleSent, rec.JobID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return got
 }
 
-// one day, for ageing tasks
+// one day, for ageing jobs
 const day = 24 * time.Hour
 
 // peer list with bravo online
 var online = map[string]discovery.Peer{bravo.ID: bravo}
 
 func TestCheckStoresAFinishedAnswer(t *testing.T) {
-	cases := map[string]task.ResultResponse{
-		"done":   {Status: task.StatusDone, Output: []byte("42")},
-		"failed": {Status: task.StatusFailed, Error: "exit status 1"},
-		"lost":   {Status: task.StatusLost, Error: task.NoRecord},
+	cases := map[string]job.ResultResponse{
+		"done":   {Status: job.StatusDone, Output: []byte("42")},
+		"failed": {Status: job.StatusFailed, Error: "exit status 1"},
+		"lost":   {Status: job.StatusLost, Error: job.NoRecord},
 	}
 	for name, resp := range cases {
 		n := nodeWithStore(t)
 		rec := sentRow(t, n, time.Hour)
 		ask, _ := answers(resp, nil)
-		n.checkSentTask(context.Background(), ask, rec, online, time.Now())
+		n.checkSentJob(context.Background(), ask, rec, online, time.Now())
 
 		got := rowAfter(t, n, rec)
 		if string(got.Status) != string(resp.Status) || got.Error != resp.Error || string(got.Output) != string(resp.Output) {
@@ -114,18 +114,18 @@ func TestCheckStoresAFinishedAnswer(t *testing.T) {
 	}
 }
 
-func TestCheckLeavesARunningTaskEvenWhenOld(t *testing.T) {
+func TestCheckLeavesARunningJobEvenWhenOld(t *testing.T) {
 	n := nodeWithStore(t)
 	rec := sentRow(t, n, 30*day)
-	ask, _ := answers(task.ResultResponse{Status: task.StatusRunning}, nil)
-	n.checkSentTask(context.Background(), ask, rec, online, time.Now())
+	ask, _ := answers(job.ResultResponse{Status: job.StatusRunning}, nil)
+	n.checkSentJob(context.Background(), ask, rec, online, time.Now())
 
-	if got := rowAfter(t, n, rec); got.Status != db.TaskRunning {
+	if got := rowAfter(t, n, rec); got.Status != db.JobRunning {
 		t.Errorf("row = %+v, want still running: the other node is alive and working", got)
 	}
 }
 
-func TestCheckUnreachableYoungTaskWaitsForNextCheck(t *testing.T) {
+func TestCheckUnreachableYoungJobWaitsForNextCheck(t *testing.T) {
 	offline := bravo
 	offline.Online = false
 	cases := map[string]struct {
@@ -140,26 +140,26 @@ func TestCheckUnreachableYoungTaskWaitsForNextCheck(t *testing.T) {
 	for name, c := range cases {
 		n := nodeWithStore(t)
 		rec := sentRow(t, n, time.Hour)
-		ask, calls := answers(task.ResultResponse{}, c.askErr)
-		n.checkSentTask(context.Background(), ask, rec, c.peers, time.Now())
+		ask, calls := answers(job.ResultResponse{}, c.askErr)
+		n.checkSentJob(context.Background(), ask, rec, c.peers, time.Now())
 
 		if (*calls > 0) != c.wantAsk {
 			t.Errorf("%s: asked %d times, want asked = %v", name, *calls, c.wantAsk)
 		}
-		if got := rowAfter(t, n, rec); got.Status != db.TaskRunning {
+		if got := rowAfter(t, n, rec); got.Status != db.JobRunning {
 			t.Errorf("%s: row = %+v, want still running", name, got)
 		}
 	}
 }
 
-func TestCheckGivesUpOnAnUnreachableOldTask(t *testing.T) {
+func TestCheckGivesUpOnAnUnreachableOldJob(t *testing.T) {
 	n := nodeWithStore(t)
 	rec := sentRow(t, n, 8*day)
-	ask, _ := answers(task.ResultResponse{}, errors.New("connection refused"))
-	n.checkSentTask(context.Background(), ask, rec, online, time.Now())
+	ask, _ := answers(job.ResultResponse{}, errors.New("connection refused"))
+	n.checkSentJob(context.Background(), ask, rec, online, time.Now())
 
 	got := rowAfter(t, n, rec)
-	if got.Status != db.TaskLost || got.Error != "no answer from bravo" {
+	if got.Status != db.JobLost || got.Error != "no answer from bravo" {
 		t.Errorf("row = %+v, want lost: no answer from bravo", got)
 	}
 }
@@ -169,10 +169,10 @@ func TestCheckDuringShutdownNeverGivesUp(t *testing.T) {
 	rec := sentRow(t, n, 8*day)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	ask, _ := answers(task.ResultResponse{}, context.Canceled)
-	n.checkSentTask(ctx, ask, rec, online, time.Now())
+	ask, _ := answers(job.ResultResponse{}, context.Canceled)
+	n.checkSentJob(ctx, ask, rec, online, time.Now())
 
-	if got := rowAfter(t, n, rec); got.Status != db.TaskRunning {
+	if got := rowAfter(t, n, rec); got.Status != db.JobRunning {
 		t.Errorf("row = %+v, want still running: this node stopping says nothing about bravo", got)
 	}
 }
@@ -185,10 +185,10 @@ func TestCheckDialsAnOfflinePeerBeforeGivingUp(t *testing.T) {
 
 	n := nodeWithStore(t)
 	rec := sentRow(t, n, 8*day)
-	ask, calls := answers(task.ResultResponse{Status: task.StatusDone, Output: []byte("42")}, nil)
-	n.checkSentTask(context.Background(), ask, rec, peers, time.Now())
+	ask, calls := answers(job.ResultResponse{Status: job.StatusDone, Output: []byte("42")}, nil)
+	n.checkSentJob(context.Background(), ask, rec, peers, time.Now())
 
-	if got := rowAfter(t, n, rec); *calls != 1 || got.Status != db.TaskDone || string(got.Output) != "42" {
+	if got := rowAfter(t, n, rec); *calls != 1 || got.Status != db.JobDone || string(got.Output) != "42" {
 		t.Errorf("asked %d times, row = %+v, want one dial and the result saved", *calls, got)
 	}
 }
@@ -201,10 +201,10 @@ func TestCheckGivesUpOnAnOfflinePeerThatDoesntAnswer(t *testing.T) {
 
 	n := nodeWithStore(t)
 	rec := sentRow(t, n, 8*day)
-	ask, calls := answers(task.ResultResponse{}, errors.New("connection refused"))
-	n.checkSentTask(context.Background(), ask, rec, peers, time.Now())
+	ask, calls := answers(job.ResultResponse{}, errors.New("connection refused"))
+	n.checkSentJob(context.Background(), ask, rec, peers, time.Now())
 
-	if got := rowAfter(t, n, rec); *calls != 1 || got.Status != db.TaskLost {
+	if got := rowAfter(t, n, rec); *calls != 1 || got.Status != db.JobLost {
 		t.Errorf("asked %d times, row = %+v, want one dial then lost", *calls, got)
 	}
 }

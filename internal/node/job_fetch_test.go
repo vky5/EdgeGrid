@@ -9,15 +9,15 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 // B runs "train" for the peer "alpha", which leaves model.pt in B's results folder
-func trainedOnB(t *testing.T) (b *Node, taskID string) {
+func trainedOnB(t *testing.T) (b *Node, jobID string) {
 	t.Helper()
-	b, _ = nodeForTasks(t)
+	b, _ = nodeForJobs(t)
 	trust(t, b, "alpha")
-	id, err := sendTaskID(t, b, "alpha", "train")
+	id, err := sendJobID(t, b, "alpha", "train")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,8 +25,8 @@ func trainedOnB(t *testing.T) (b *Node, taskID string) {
 	return b, id
 }
 
-// A, the sender, with its own data folder and a "sent" row for the task
-func senderA(t *testing.T, taskID string) *Node {
+// A, the sender, with its own data folder and a "sent" row for the job
+func senderA(t *testing.T, jobID string) *Node {
 	t.Helper()
 	a := nodeWithDir(t)
 	store, err := db.Open(filepath.Join(a.cfg.DataDir, historyFile))
@@ -35,14 +35,14 @@ func senderA(t *testing.T, taskID string) *Node {
 	}
 	t.Cleanup(func() { store.Close() })
 	a.history = store
-	if err := store.RecordTaskStart(db.RoleSent, taskID, "bravo-id", "bravo", "train"); err != nil {
+	if err := store.RecordJobStart(db.RoleSent, jobID, "bravo-id", "bravo", "train"); err != nil {
 		t.Fatal(err)
 	}
 	return a
 }
 
 // A asks B through B's real handler, the way askResult does after dialing
-func askB(t *testing.T, a, b *Node, taskID string) (task.ResultResponse, error) {
+func askB(t *testing.T, a, b *Node, jobID string) (job.ResultResponse, error) {
 	t.Helper()
 	asker, receiver := net.Pipe()
 	done := make(chan struct{})
@@ -50,7 +50,7 @@ func askB(t *testing.T, a, b *Node, taskID string) (task.ResultResponse, error) 
 		defer close(done)
 		b.handlePeer(peerWho("alpha"), discovery.Hello{NodeID: "x", Intent: discovery.IntentResult}, receiver)
 	}()
-	resp, err := a.askOver(asker, taskID)
+	resp, err := a.askOver(asker, jobID)
 	asker.Close()
 	<-done
 	return resp, err
@@ -64,7 +64,7 @@ func TestSenderSavesTheFilesBeforeCallingItDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != task.StatusDone || len(resp.Files) != 1 {
+	if resp.Status != job.StatusDone || len(resp.Files) != 1 {
 		t.Fatalf("resp = %+v", resp)
 	}
 	got, err := os.ReadFile(filepath.Join(a.ResultsDir(id), "model.pt"))
@@ -73,8 +73,8 @@ func TestSenderSavesTheFilesBeforeCallingItDone(t *testing.T) {
 	}
 
 	a.recordSentResult(id, resp)
-	row, _ := a.history.Task(db.RoleSent, id)
-	if row.Status != db.TaskDone || len(row.Files) != 1 || row.Files[0].Name != "model.pt" {
+	row, _ := a.history.Job(db.RoleSent, id)
+	if row.Status != db.JobDone || len(row.Files) != 1 || row.Files[0].Name != "model.pt" {
 		t.Errorf("A's row = %+v, want done listing model.pt", row)
 	}
 }
@@ -99,7 +99,7 @@ func TestAskingAgainDoesNotDownloadAgain(t *testing.T) {
 	}
 }
 
-func TestTwoAsksDoNotFetchTheSameTaskAtOnce(t *testing.T) {
+func TestTwoAsksDoNotFetchTheSameJobAtOnce(t *testing.T) {
 	b, id := trainedOnB(t)
 	a := senderA(t, id)
 	a.fetching.Store(id, struct{}{}) // as if a background check were mid-download
@@ -121,10 +121,10 @@ func TestNotEnoughSpaceIsAnErrorNotDone(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not enough free space") {
 		t.Fatalf("resp %+v, err %v; want a free space error", resp, err)
 	}
-	if resp.Status == task.StatusDone {
+	if resp.Status == job.StatusDone {
 		t.Error("answer counted as done without its files")
 	}
-	if row, _ := a.history.Task(db.RoleSent, id); row.Status != db.TaskRunning {
+	if row, _ := a.history.Job(db.RoleSent, id); row.Status != db.JobRunning {
 		t.Errorf("A's row = %s, want still running so it's asked again", row.Status)
 	}
 }

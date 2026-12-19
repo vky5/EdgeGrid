@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-func TestTaskSlotSecondClaimFailsUntilReleased(t *testing.T) {
-	var ts TaskSlot
+func TestJobSlotSecondClaimFailsUntilReleased(t *testing.T) {
+	var ts JobSlot
 	if !ts.TryClaim() {
 		t.Fatal("first claim on a free slot was refused")
 	}
@@ -19,17 +19,17 @@ func TestTaskSlotSecondClaimFailsUntilReleased(t *testing.T) {
 	}
 }
 
-func TestTaskSlotReleaseOnAFreeSlotDoesNotPanic(t *testing.T) {
-	var ts TaskSlot
+func TestJobSlotReleaseOnAFreeSlotDoesNotPanic(t *testing.T) {
+	var ts JobSlot
 	ts.Release() // never claimed — must be a harmless no-op
 	if !ts.TryClaim() {
 		t.Fatal("claim after a no-op Release was refused")
 	}
 }
 
-// when many tasks claim the slot at once, exactly one wins
-func TestTaskSlotExactlyOneConcurrentClaimWins(t *testing.T) {
-	var ts TaskSlot
+// when many jobs claim the slot at once, exactly one wins
+func TestJobSlotExactlyOneConcurrentClaimWins(t *testing.T) {
+	var ts JobSlot
 	var wg sync.WaitGroup
 	wins := make(chan bool, 100)
 

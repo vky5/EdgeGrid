@@ -9,19 +9,19 @@ import (
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/executor"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 	"tailscale.com/client/tailscale/apitype"
 )
 
-// takes a task from a peer if allowed, runs it in the background, and saves the result for the sender to ask for
+// takes a job from a peer if allowed, runs it in the background, and saves the result for the sender to ask for
 // the checks run in this order, and the first "no" is what the sender hears
 //
 //	alpha5-297b offers bravo...                       bravo answers
-//	an old "task send hello", wire version 1          "task: unsupported version: peer sent 1, this node speaks 2"
+//	an old "job send hello", wire version 1          "job: unsupported version: peer sent 1, this node speaks 2"
 //	not allowed in acl-jobs                           "this node is not accepting jobs from you"
 //	too big for this disk                             "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
 //	no database open                                  "this node can't record results"
-//	another job still running                         "this node is already running a task"
+//	another job still running                         "this node is already running a job"
 //	all fine                                          yes; a "received" row is saved as running, then this node asks for its files, see takeJob
 //
 //	how the run then ends up in the row
@@ -29,7 +29,7 @@ import (
 //	sh train.sh exits 3                               failed, "[sh train.sh]: exit status 3 (stderr: \"boom\\n\")"
 //	still running when the node shuts down            lost, "[sleep 30]: signal: killed (stderr: \"\")"
 //	sender hangs up before hearing yes                failed, "verdict not delivered", and nothing runs
-func (a *Node) receiveTask(
+func (a *Node) receiveJob(
 	who *apitype.WhoIsResponse,
 	hello discovery.Hello,
 	conn net.Conn,
@@ -44,8 +44,8 @@ func (a *Node) receiveTask(
 		label = hello.NodeID
 	}
 
-	var claimed *task.Task // set once accept has claimed the slot and recorded the row
-	accept := func(t *task.Task) error {
+	var claimed *job.Job // set once accept has claimed the slot and recorded the row
+	accept := func(t *job.Job) error {
 		if err := a.checkJobAccept(stableID, label); err != nil {
 			return err
 		}
@@ -54,30 +54,30 @@ func (a *Node) receiveTask(
 		}
 		// with nowhere to save the result, the sender could never learn how it went, so refuse
 		if a.history == nil {
-			log.Printf("task: refused %s: no database to record the result", label)
+			log.Printf("job: refused %s: no database to record the result", label)
 			return errors.New("this node can't record results")
 		}
-		if !a.taskSlot.TryClaim() {
-			log.Printf("task: refused %s: already running a task", label)
-			return errors.New("this node is already running a task")
+		if !a.jobSlot.TryClaim() {
+			log.Printf("job: refused %s: already running a job", label)
+			return errors.New("this node is already running a job")
 		}
 		// saved before the verdict, so the row exists by the time the sender can ask
-		if err := a.history.RecordTaskStart(db.RoleReceived, t.ID, stableID, label, t.Kind); err != nil {
-			a.taskSlot.Release()
-			log.Printf("task: refused %s: %v", label, err)
+		if err := a.history.RecordJobStart(db.RoleReceived, t.ID, stableID, label, t.Kind); err != nil {
+			a.jobSlot.Release()
+			log.Printf("job: refused %s: %v", label, err)
 			return errors.New("this node can't record results")
 		}
 		claimed = t
 		return nil
 	}
 
-	log.Printf("task: inbound offer from %s", label)
-	t, err := task.ProcessTask(conn, accept)
+	log.Printf("job: inbound offer from %s", label)
+	t, err := job.ProcessJob(conn, accept)
 	if err != nil {
-		// the verdict can fail after accept, so free the slot or it stays taken by a task that never runs
+		// the verdict can fail after accept, so free the slot or it stays taken by a job that never runs
 		if claimed != nil {
-			a.taskSlot.Release()
-			a.finishTask(claimed, db.TaskFailed, nil, "verdict not delivered", nil)
+			a.jobSlot.Release()
+			a.finishJob(claimed, db.JobFailed, nil, "verdict not delivered", nil)
 		}
 		return err
 	}
@@ -88,21 +88,21 @@ func (a *Node) receiveTask(
 	return nil
 }
 
-// runs an accepted task and saves how it ended, with any files it left for the sender
+// runs an accepted job and saves how it ended, with any files it left for the sender
 // the results folder is kept only for a done run that left files in it
 //
 //	train-mnist writes model.pt, prints "epoch 5 loss 0.03"   → done, output and [model.pt] saved, folder kept
 //	hello prints "hello world", writes nothing                → done, no files, folder removed
 //	fail exits 3 after writing half a model.pt                → failed, folder removed
 //	node shuts down mid-run                                   → lost, folder removed
-func (a *Node) runTask(t *task.Task, label string) {
+func (a *Node) runJob(t *job.Job, label string) {
 	outDir, err := resultsDirFor(a.cfg.DataDir, t.ID)
 	if err == nil {
 		err = os.MkdirAll(outDir, 0o700)
 	}
 	if err != nil {
-		log.Printf("task: %q (kind=%s) from %s: results folder: %v", t.ID, t.Kind, label, err)
-		a.finishTask(t, db.TaskFailed, nil, "this node could not make a results folder", nil)
+		log.Printf("job: %q (kind=%s) from %s: results folder: %v", t.ID, t.Kind, label, err)
+		a.finishJob(t, db.JobFailed, nil, "this node could not make a results folder", nil)
 		return
 	}
 
@@ -113,33 +113,33 @@ func (a *Node) runTask(t *task.Task, label string) {
 	}
 	if err != nil {
 		os.RemoveAll(outDir)
-		log.Printf("task: %q (kind=%s) from %s failed: %v", t.ID, t.Kind, label, err)
-		status := db.TaskFailed
+		log.Printf("job: %q (kind=%s) from %s failed: %v", t.ID, t.Kind, label, err)
+		status := db.JobFailed
 		if a.runCtx.Err() != nil {
-			status = db.TaskLost
+			status = db.JobLost
 		}
-		a.finishTask(t, status, nil, err.Error(), nil)
+		a.finishJob(t, status, nil, err.Error(), nil)
 		return
 	}
 
 	files, err := listResultFiles(t.ID, outDir)
 	if err != nil {
 		os.RemoveAll(outDir)
-		log.Printf("task: %q (kind=%s) from %s: %v", t.ID, t.Kind, label, err)
-		a.finishTask(t, db.TaskFailed, nil, "could not read the result files: "+err.Error(), nil)
+		log.Printf("job: %q (kind=%s) from %s: %v", t.ID, t.Kind, label, err)
+		a.finishJob(t, db.JobFailed, nil, "could not read the result files: "+err.Error(), nil)
 		return
 	}
 	if len(files) == 0 {
 		os.RemoveAll(outDir)
 	}
-	log.Printf("task: %q (kind=%s) from %s finished: %q, %d file(s)", t.ID, t.Kind, label, out, len(files))
-	a.finishTask(t, db.TaskDone, out, "", files)
+	log.Printf("job: %q (kind=%s) from %s finished: %q, %d file(s)", t.ID, t.Kind, label, out, len(files))
+	a.finishJob(t, db.JobDone, out, "", files)
 }
 
-// saves how a task ended
+// saves how a job ended
 // if this fails the row shows running until the next restart marks it lost, so it is logged
-func (a *Node) finishTask(t *task.Task, status db.TaskStatus, out []byte, errMsg string, files []db.TaskFile) {
-	if err := a.history.RecordTaskFinish(db.RoleReceived, t.ID, status, out, errMsg, files); err != nil {
-		log.Printf("task: %q: could not store its result, dispatcher will see it running: %v", t.ID, err)
+func (a *Node) finishJob(t *job.Job, status db.JobStatus, out []byte, errMsg string, files []db.JobFile) {
+	if err := a.history.RecordJobFinish(db.RoleReceived, t.ID, status, out, errMsg, files); err != nil {
+		log.Printf("job: %q: could not store its result, dispatcher will see it running: %v", t.ID, err)
 	}
 }

@@ -18,9 +18,9 @@ const (
 	// a file manifest follows on the same connection
 	IntentBlob IntentType = "blob"
 
-	IntentTask IntentType = "task"
+	IntentJob IntentType = "job"
 
-	// a request for a task's result follows on the same connection
+	// a request for a job's result follows on the same connection
 	IntentResult IntentType = "result"
 )
 
@@ -36,7 +36,7 @@ const helloTimeout = 5 * time.Second
 //
 //	{"node_id":"4be0c3a1d9f27e6b8a5c0d1e2f3a4b5c","intent":"hello"}    // alpha5-297b greeting at startup, nothing follows
 //	{"node_id":"4be0c3a1d9f27e6b8a5c0d1e2f3a4b5c","intent":"blob"}     // a file manifest comes next
-//	{"node_id":"4be0c3a1d9f27e6b8a5c0d1e2f3a4b5c","intent":"task"}     // a task offer comes next
+//	{"node_id":"4be0c3a1d9f27e6b8a5c0d1e2f3a4b5c","intent":"job"}     // a job offer comes next
 //	{"node_id":"4be0c3a1d9f27e6b8a5c0d1e2f3a4b5c","intent":"result"}   // a result request comes next
 //	{"node_id":"e81f5a2c7d3b9046a1c8f2e5d7b3a910","intent":"hello"}    // bravo's answer; the listener always answers "hello"
 //
@@ -65,7 +65,7 @@ func WriteHello(w io.Writer, h Hello) error {
 
 // reads one hello, refusing one that's too big before reading it
 //
-//	00 00 00 3e {"node_id":"4be0…4b5c","intent":"task"}   → Hello{NodeID: "4be0…4b5c", Intent: "task"}
+//	00 00 00 3e {"node_id":"4be0…4b5c","intent":"job"}   → Hello{NodeID: "4be0…4b5c", Intent: "job"}
 //	00 01 11 70 …                                          → "discovery: hello length 70000 exceeds max 65536"
 //	peer hangs up after 2 bytes                            → "discovery: read hello length: unexpected EOF"
 func ReadHello(r io.Reader) (Hello, error) {

@@ -34,13 +34,13 @@ func (a *Node) checkJobAccept(stableID, label string) error {
 	switch {
 	case err != nil:
 		// a file we can't read counts as deny
-		log.Printf("task: refusing job from %s: acl lookup for %q: %v", label, stableID, err)
+		log.Printf("job: refusing job from %s: acl lookup for %q: %v", label, stableID, err)
 		allowed = false
 	case found:
 		allowed = entry.Allow
 	}
 	if !allowed {
-		log.Printf("task: refused job from %s (%s) — a job runs their code here; to allow it, create %s with allow=true",
+		log.Printf("job: refused job from %s (%s) — a job runs their code here; to allow it, create %s with allow=true",
 			label, stableID, filepath.Join(dataDir, jobACLDir, stableID))
 		return errors.New("this node is not accepting jobs from you")
 	}

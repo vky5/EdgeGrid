@@ -1,4 +1,4 @@
-package task
+package job
 
 import (
 	"bytes"
@@ -20,20 +20,20 @@ func TestOfferAndClaimRoundTrip(t *testing.T) {
 	}
 
 	go func() {
-		_, err := ProcessTask(target, func(got *Task) error {
+		_, err := ProcessJob(target, func(got *Job) error {
 			if got.ID != sent.ID {
-				t.Errorf("ProcessTask saw ID = %q, want %q", got.ID, sent.ID)
+				t.Errorf("ProcessJob saw ID = %q, want %q", got.ID, sent.ID)
 			}
 			if got.Kind != "noop" {
-				t.Errorf("ProcessTask saw Kind = %q, want noop", got.Kind)
+				t.Errorf("ProcessJob saw Kind = %q, want noop", got.Kind)
 			}
 			if strings.Join(got.Run, " ") != "python train.py" {
-				t.Errorf("ProcessTask saw Run = %q, want python train.py", got.Run)
+				t.Errorf("ProcessJob saw Run = %q, want python train.py", got.Run)
 			}
 			return nil
 		})
 		if err != nil {
-			t.Errorf("ProcessTask: %v", err)
+			t.Errorf("ProcessJob: %v", err)
 		}
 	}()
 
@@ -73,17 +73,17 @@ func TestNewSetsAllFields(t *testing.T) {
 	}
 }
 
-func TestValidateAcceptsAWellFormedTask(t *testing.T) {
+func TestValidateAcceptsAWellFormedJob(t *testing.T) {
 	tk, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	if err := tk.Validate(); err != nil {
-		t.Errorf("Validate rejected a well-formed task: %v", err)
+		t.Errorf("Validate rejected a well-formed job: %v", err)
 	}
 }
 
-func TestValidateRejectsBadTasks(t *testing.T) {
+func TestValidateRejectsBadJobs(t *testing.T) {
 	good, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -91,38 +91,38 @@ func TestValidateRejectsBadTasks(t *testing.T) {
 
 	cases := []struct {
 		name string
-		tk   Task
+		tk   Job
 	}{
-		{"empty id", Task{ID: "", Kind: good.Kind, Run: good.Run}},
-		{"malformed id", Task{ID: "not-a-uuid", Kind: good.Kind, Run: good.Run}},
-		{"empty kind", Task{ID: good.ID, Kind: "", Run: good.Run}},
-		{"no command", Task{ID: good.ID, Kind: good.Kind}},
+		{"empty id", Job{ID: "", Kind: good.Kind, Run: good.Run}},
+		{"malformed id", Job{ID: "not-a-uuid", Kind: good.Kind, Run: good.Run}},
+		{"empty kind", Job{ID: good.ID, Kind: "", Run: good.Run}},
+		{"no command", Job{ID: good.ID, Kind: good.Kind}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if err := c.tk.Validate(); err == nil {
-				t.Errorf("Validate accepted a task with %s", c.name)
+				t.Errorf("Validate accepted a job with %s", c.name)
 			}
 		})
 	}
 }
 
-// a malformed task is refused before accept runs
+// a malformed job is refused before accept runs
 // so the reason says what was wrong, not "busy" or whatever accept would say
-func TestProcessTaskRefusesAnInvalidTaskWithoutCallingAccept(t *testing.T) {
+func TestProcessJobRefusesAnInvalidJobWithoutCallingAccept(t *testing.T) {
 	dispatcher, target := net.Pipe()
 	defer dispatcher.Close()
 	defer target.Close()
 
 	acceptCalled := false
 	go func() {
-		_, _ = ProcessTask(target, func(*Task) error {
+		_, _ = ProcessJob(target, func(*Job) error {
 			acceptCalled = true
 			return nil
 		})
 	}()
 
-	err := Offer(dispatcher, &Task{ID: "", Kind: "noop"})
+	err := Offer(dispatcher, &Job{ID: "", Kind: "noop"})
 	var refused *RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Offer error = %v, want *RefusedError", err)
@@ -131,19 +131,19 @@ func TestProcessTaskRefusesAnInvalidTaskWithoutCallingAccept(t *testing.T) {
 		t.Errorf("refusal reason = %q, want it to mention id", refused.Reason)
 	}
 	if acceptCalled {
-		t.Error("accept was called for a task that failed Validate")
+		t.Error("accept was called for a job that failed Validate")
 	}
 }
 
-func TestProcessTaskRefusalReachesTheOfferer(t *testing.T) {
+func TestProcessJobRefusalReachesTheOfferer(t *testing.T) {
 	dispatcher, target := net.Pipe()
 	defer dispatcher.Close()
 	defer target.Close()
 
-	// ProcessTask's return value isn't checked here
+	// ProcessJob's return value isn't checked here
 	// it is set after the verdict unblocks Offer, so checking it would race with the test ending
 	go func() {
-		_, _ = ProcessTask(target, func(*Task) error {
+		_, _ = ProcessJob(target, func(*Job) error {
 			return errors.New("busy")
 		})
 	}()
@@ -162,7 +162,7 @@ func TestProcessTaskRefusalReachesTheOfferer(t *testing.T) {
 	}
 }
 
-// writes [version][length] like WriteTask, so a test can hand-build the body after it
+// writes [version][length] like WriteJob, so a test can hand-build the body after it
 func header(version byte, length uint32) []byte {
 	hdr := make([]byte, 5)
 	hdr[0] = version
@@ -170,32 +170,32 @@ func header(version byte, length uint32) []byte {
 	return hdr
 }
 
-func TestReadTaskRejectsOversizedLength(t *testing.T) {
+func TestReadJobRejectsOversizedLength(t *testing.T) {
 	var buf bytes.Buffer
-	buf.Write(header(wireVersion, maxTaskSize+1))
+	buf.Write(header(wireVersion, maxJobSize+1))
 
-	if _, err := ReadTask(&buf); err == nil {
+	if _, err := ReadJob(&buf); err == nil {
 		t.Error("an oversized length was accepted")
 	}
 }
 
-func TestReadTaskRejectsGarbledBody(t *testing.T) {
+func TestReadJobRejectsGarbledBody(t *testing.T) {
 	var buf bytes.Buffer
 	body := []byte("not json")
 	buf.Write(header(wireVersion, uint32(len(body))))
 	buf.Write(body)
 
-	if _, err := ReadTask(&buf); err == nil {
+	if _, err := ReadJob(&buf); err == nil {
 		t.Error("garbled JSON was accepted")
 	}
 }
 
-func TestReadTaskRejectsAWrongVersionBeforeReadingTheBody(t *testing.T) {
+func TestReadJobRejectsAWrongVersionBeforeReadingTheBody(t *testing.T) {
 	var buf bytes.Buffer
-	buf.Write(header(wireVersion+1, maxTaskSize*10)) // huge length, never read
+	buf.Write(header(wireVersion+1, maxJobSize*10)) // huge length, never read
 	buf.WriteString("garbage that must never be touched")
 
-	_, err := ReadTask(&buf)
+	_, err := ReadJob(&buf)
 	if !errors.Is(err, ErrUnsupportedVersion) {
 		t.Fatalf("err = %v, want ErrUnsupportedVersion", err)
 	}
@@ -203,13 +203,13 @@ func TestReadTaskRejectsAWrongVersionBeforeReadingTheBody(t *testing.T) {
 
 // a wrong version is the one read failure that can still get an answer
 // only the header was read, so the connection is still in a known place
-func TestProcessTaskRefusesAWrongVersionInsteadOfHanging(t *testing.T) {
+func TestProcessJobRefusesAWrongVersionInsteadOfHanging(t *testing.T) {
 	dispatcher, target := net.Pipe()
 	defer dispatcher.Close()
 	defer target.Close()
 
 	go func() {
-		_, _ = ProcessTask(target, func(*Task) error { return nil })
+		_, _ = ProcessJob(target, func(*Job) error { return nil })
 	}()
 
 	// a header with the wrong version, written by hand

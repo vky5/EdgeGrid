@@ -23,8 +23,8 @@ func (a *Node) handlePeer(who *apitype.WhoIsResponse, hello discovery.Hello, con
 	switch hello.Intent {
 	case discovery.IntentBlob:
 		a.receiveBlob(who, hello, conn)
-	case discovery.IntentTask:
-		a.receiveTask(who, hello, conn)
+	case discovery.IntentJob:
+		a.receiveJob(who, hello, conn)
 	case discovery.IntentResult:
 		a.receiveResult(who, conn)
 

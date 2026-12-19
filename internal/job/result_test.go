@@ -1,4 +1,4 @@
-package task
+package job
 
 import (
 	"bytes"
@@ -134,7 +134,7 @@ func TestResultErrOnlyNilWhenDone(t *testing.T) {
 		t.Errorf("done: Err() = %v, want nil", err)
 	}
 	if err := (ResultResponse{Status: StatusFailed, Error: "exit status 2"}).Err(); err == nil || !strings.Contains(err.Error(), "exit status 2") {
-		t.Errorf("failed: Err() = %v, want the task's error", err)
+		t.Errorf("failed: Err() = %v, want the job's error", err)
 	}
 	for _, s := range []ResultStatus{StatusRunning, StatusLost} {
 		if (ResultResponse{Status: s}).Err() == nil {

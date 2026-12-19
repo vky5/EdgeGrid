@@ -9,32 +9,32 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 var fastPlan = pollPlan{first: time.Millisecond, max: 5 * time.Millisecond, giveUp: 2 * time.Second}
 
 // a fake ask that returns each answer in turn, then repeats the last
-func scripted(answers ...func() (task.ResultResponse, error)) (func(context.Context) (task.ResultResponse, error), *int) {
+func scripted(answers ...func() (job.ResultResponse, error)) (func(context.Context) (job.ResultResponse, error), *int) {
 	calls := 0
-	return func(context.Context) (task.ResultResponse, error) {
+	return func(context.Context) (job.ResultResponse, error) {
 		i := min(calls, len(answers)-1)
 		calls++
 		return answers[i]()
 	}, &calls
 }
 
-func reply(s task.ResultStatus, out string) func() (task.ResultResponse, error) {
-	return func() (task.ResultResponse, error) {
-		return task.ResultResponse{Status: s, Output: []byte(out)}, nil
+func reply(s job.ResultStatus, out string) func() (job.ResultResponse, error) {
+	return func() (job.ResultResponse, error) {
+		return job.ResultResponse{Status: s, Output: []byte(out)}, nil
 	}
 }
 
 func TestAwaitResultPollsUntilFinished(t *testing.T) {
-	ask, calls := scripted(reply(task.StatusRunning, ""), reply(task.StatusRunning, ""), reply(task.StatusDone, "42"))
+	ask, calls := scripted(reply(job.StatusRunning, ""), reply(job.StatusRunning, ""), reply(job.StatusDone, "42"))
 
 	resp, err := awaitResult(context.Background(), fastPlan, ask)
-	if err != nil || resp.Status != task.StatusDone || string(resp.Output) != "42" {
+	if err != nil || resp.Status != job.StatusDone || string(resp.Output) != "42" {
 		t.Fatalf("resp = %+v, err = %v", resp, err)
 	}
 	if *calls != 3 {
@@ -43,25 +43,25 @@ func TestAwaitResultPollsUntilFinished(t *testing.T) {
 }
 
 func TestAwaitResultRetriesAfterATransportError(t *testing.T) {
-	down := func() (task.ResultResponse, error) { return task.ResultResponse{}, errors.New("peer offline") }
-	ask, _ := scripted(down, down, reply(task.StatusFailed, ""))
+	down := func() (job.ResultResponse, error) { return job.ResultResponse{}, errors.New("peer offline") }
+	ask, _ := scripted(down, down, reply(job.StatusFailed, ""))
 
 	resp, err := awaitResult(context.Background(), fastPlan, ask)
-	if err != nil || resp.Status != task.StatusFailed {
+	if err != nil || resp.Status != job.StatusFailed {
 		t.Fatalf("resp = %+v, err = %v, want the failed status after retries", resp, err)
 	}
 }
 
 func TestAwaitResultStopsOnLost(t *testing.T) {
-	ask, calls := scripted(reply(task.StatusLost, ""))
+	ask, calls := scripted(reply(job.StatusLost, ""))
 	resp, err := awaitResult(context.Background(), fastPlan, ask)
-	if err != nil || resp.Status != task.StatusLost || *calls != 1 {
+	if err != nil || resp.Status != job.StatusLost || *calls != 1 {
 		t.Errorf("resp = %+v, err = %v, calls = %d, want one poll", resp, err, *calls)
 	}
 }
 
 func TestAwaitResultGivesUpWhileStillRunning(t *testing.T) {
-	ask, _ := scripted(reply(task.StatusRunning, ""))
+	ask, _ := scripted(reply(job.StatusRunning, ""))
 	plan := fastPlan
 	plan.giveUp = 50 * time.Millisecond
 
@@ -72,7 +72,7 @@ func TestAwaitResultGivesUpWhileStillRunning(t *testing.T) {
 }
 
 func TestAwaitResultTimeoutReportsTheLastTransportError(t *testing.T) {
-	ask, _ := scripted(func() (task.ResultResponse, error) { return task.ResultResponse{}, errors.New("peer offline") })
+	ask, _ := scripted(func() (job.ResultResponse, error) { return job.ResultResponse{}, errors.New("peer offline") })
 	plan := fastPlan
 	plan.giveUp = 50 * time.Millisecond
 
@@ -83,7 +83,7 @@ func TestAwaitResultTimeoutReportsTheLastTransportError(t *testing.T) {
 }
 
 func TestAwaitResultStopsWhenTheCallerCancels(t *testing.T) {
-	ask, _ := scripted(reply(task.StatusRunning, ""))
+	ask, _ := scripted(reply(job.StatusRunning, ""))
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
 
@@ -107,36 +107,36 @@ func nodeWithStore(t *testing.T) *Node {
 
 func TestSentRowIsRecordedAndFinished(t *testing.T) {
 	n := nodeWithStore(t)
-	tk, _ := task.New("hello", []string{"true"})
-	n.recordSentTask(tk, discovery.Peer{ID: "peer-b", Hostname: "bravo"})
+	tk, _ := job.New("hello", []string{"true"})
+	n.recordSentJob(tk, discovery.Peer{ID: "peer-b", Hostname: "bravo"})
 
-	rec, err := n.history.Task(db.RoleSent, tk.ID)
-	if err != nil || rec.Status != db.TaskRunning || rec.PeerHostname != "bravo" || rec.Kind != "hello" {
+	rec, err := n.history.Job(db.RoleSent, tk.ID)
+	if err != nil || rec.Status != db.JobRunning || rec.PeerHostname != "bravo" || rec.Kind != "hello" {
 		t.Fatalf("after dispatch: %+v, %v", rec, err)
 	}
 
-	n.recordSentResult(tk.ID, task.ResultResponse{Status: task.StatusDone, Output: []byte("hi")})
-	rec, _ = n.history.Task(db.RoleSent, tk.ID)
-	if rec.Status != db.TaskDone || string(rec.Output) != "hi" {
+	n.recordSentResult(tk.ID, job.ResultResponse{Status: job.StatusDone, Output: []byte("hi")})
+	rec, _ = n.history.Job(db.RoleSent, tk.ID)
+	if rec.Status != db.JobDone || string(rec.Output) != "hi" {
 		t.Errorf("after result: %+v", rec)
 	}
 }
 
 func TestLostResultKeepsTheReasonAndIsNotFailed(t *testing.T) {
 	n := nodeWithStore(t)
-	tk, _ := task.New("hello", []string{"true"})
-	n.recordSentTask(tk, discovery.Peer{ID: "p", Hostname: "h"})
+	tk, _ := job.New("hello", []string{"true"})
+	n.recordSentJob(tk, discovery.Peer{ID: "p", Hostname: "h"})
 
-	n.recordSentResult(tk.ID, task.ResultResponse{Status: task.StatusLost, Error: task.NoRecord})
-	rec, _ := n.history.Task(db.RoleSent, tk.ID)
-	if rec.Status != db.TaskLost || rec.Error != task.NoRecord {
+	n.recordSentResult(tk.ID, job.ResultResponse{Status: job.StatusLost, Error: job.NoRecord})
+	rec, _ := n.history.Job(db.RoleSent, tk.ID)
+	if rec.Status != db.JobLost || rec.Error != job.NoRecord {
 		t.Errorf("rec = %+v, want lost with B's reason", rec)
 	}
 }
 
 func TestSentRecordingWithoutAStoreIsANoop(t *testing.T) {
 	n := nodeWithDir(t)
-	tk, _ := task.New("hello", []string{"true"})
-	n.recordSentTask(tk, discovery.Peer{ID: "p"})
-	n.recordSentResult(tk.ID, task.ResultResponse{Status: task.StatusDone})
+	tk, _ := job.New("hello", []string{"true"})
+	n.recordSentJob(tk, discovery.Peer{ID: "p"})
+	n.recordSentResult(tk.ID, job.ResultResponse{Status: job.StatusDone})
 }

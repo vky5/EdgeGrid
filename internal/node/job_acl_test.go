@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 func TestCheckJobAccept(t *testing.T) {
@@ -51,20 +51,20 @@ func mustSet(t *testing.T, err error) {
 // if the receiver says yes, the sender hangs up without sending anything
 func offerJob(t *testing.T, n *Node, stableID, kind string) error {
 	t.Helper()
-	tk, err := task.New(kind, []string{"true"})
+	tk, err := job.New(kind, []string{"true"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	tk.Run = []string{"python", "train.py"}
-	tk.Files = []task.JobFile{{Path: "train.py", Size: 12, SHA256: "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"}}
+	tk.Files = []job.File{{Path: "train.py", Size: 12, SHA256: "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"}}
 
 	sender, receiver := net.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		n.handlePeer(peerWho(stableID), taskHello(), receiver)
+		n.handlePeer(peerWho(stableID), jobHello(), receiver)
 	}()
-	err = task.Offer(sender, tk)
+	err = job.Offer(sender, tk)
 	sender.Close()
 	<-done
 	return err

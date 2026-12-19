@@ -16,9 +16,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/edgegrid/edgegrid/internal/discovery"
+	"github.com/edgegrid/edgegrid/internal/job"
 	"github.com/edgegrid/edgegrid/internal/node"
 	"github.com/edgegrid/edgegrid/internal/tailscaleapi"
-	"github.com/edgegrid/edgegrid/internal/task"
 	"github.com/edgegrid/edgegrid/internal/tui/app"
 	"github.com/edgegrid/edgegrid/internal/tui/dashboard"
 )
@@ -40,8 +40,8 @@ func main() {
 		case "dashboard":
 			runDashboard()
 			return
-		case "task":
-			runTask(os.Args[2:])
+		case "job":
+			runJob(os.Args[2:])
 			return
 		case "-h", "--help", "help":
 			usage()
@@ -57,12 +57,12 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: edgegrid <up|dashboard|logs|profile|task> [args]")
+	fmt.Fprintln(os.Stderr, "usage: edgegrid <up|dashboard|logs|profile|job> [args]")
 	fmt.Fprintln(os.Stderr, "  up         bring this node onto the tailnet and block until interrupted")
 	fmt.Fprintln(os.Stderr, "  dashboard  bring this node up and open the terminal dashboard")
 	fmt.Fprintln(os.Stderr, "  logs       tail this node's log file")
 	fmt.Fprintln(os.Stderr, "  profile    list | use <name> | current")
-	fmt.Fprintln(os.Stderr, "  task       send --dir <folder> [--kind name] -- <command...> — run a folder's command on the first online peer that accepts it")
+	fmt.Fprintln(os.Stderr, "  job        send --dir <folder> [--kind name] -- <command...> — run a folder's command on the first online peer that accepts it")
 }
 
 // joins the tailnet and runs the node until it's stopped, e.g. with Ctrl-C
@@ -245,63 +245,63 @@ func stripFlag(args []string, flag string) []string {
 	return out
 }
 
-// runs `edgegrid task send --dir <folder> [--kind name] -- <command...>`, e.g. edgegrid task send --dir ./mnist-job -- python3 train.py
-func runTask(args []string) {
+// runs `edgegrid job send --dir <folder> [--kind name] -- <command...>`, e.g. edgegrid job send --dir ./mnist-job -- python3 train.py
+func runJob(args []string) {
 	if len(args) == 0 || args[0] != "send" {
-		fmt.Fprintln(os.Stderr, "usage: edgegrid task send --dir <folder> [--kind name] -- <command...>")
+		fmt.Fprintln(os.Stderr, "usage: edgegrid job send --dir <folder> [--kind name] -- <command...>")
 		os.Exit(1)
 	}
-	runJobSend(args[1:])
+	sendJobFromArgs(args[1:])
 }
 
-// reads `task send --dir ...`, lists the folder and sends it as a job
+// reads `job send --dir ...`, lists the folder and sends it as a job
 //
-//	$ edgegrid task send --dir ./mnist-job --kind train-mnist -- python train.py
+//	$ edgegrid job send --dir ./mnist-job --kind train-mnist -- python train.py
 //	dispatching job a7d40e19-… (train-mnist, 7 file(s), 52.5 MiB) to 1 peer(s)...
-//	accepted by bravo, waiting for the result (Ctrl+C stops waiting, not the task)
+//	accepted by bravo, waiting for the result (Ctrl+C stops waiting, not the job)
 //
-//	$ edgegrid task send --dir ./mnist-job -- python train.py   // train.py saved again mid-upload, exits 1
+//	$ edgegrid job send --dir ./mnist-job -- python train.py   // train.py saved again mid-upload, exits 1
 //	dispatch failed: upload to bravo broke: train.py changed after it was listed; send again
-func runJobSend(args []string) {
+func sendJobFromArgs(args []string) {
 	j, err := parseJobArgs(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\nusage: edgegrid task send --dir <folder> [--kind name] -- <command...>\n", err)
+		fmt.Fprintf(os.Stderr, "%v\nusage: edgegrid job send --dir <folder> [--kind name] -- <command...>\n", err)
 		os.Exit(1)
 	}
-	files, err := task.ListJobFiles(j.dir)
+	files, err := job.ListFiles(j.dir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reading %s: %v\n", j.dir, err)
 		os.Exit(1)
 	}
-	t, err := task.New(j.kind, j.run)
+	t, err := job.New(j.kind, j.run)
 	if err != nil {
-		log.Fatalf("building task: %v", err)
+		log.Fatalf("building job: %v", err)
 	}
 	t.Files = files
 	if err := t.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	runTaskSend(t, j.dir)
+	runJobSend(t, j.dir)
 }
 
 // offers a job to the online peers until one takes it, then waits for that one result, for trying it by hand
 // it only needs the tailnet, not the listener, since it never receives a job itself
 //
-//	$ edgegrid task send --dir ./mnist-job -- python3 train.py   // bravo online, old-laptop offline and skipped
+//	$ edgegrid job send --dir ./mnist-job -- python3 train.py   // bravo online, old-laptop offline and skipped
 //	dispatching job 3f2b8c1e-… (mnist-job, 7 file(s), 52.5 MiB) to 1 peer(s)...
-//	accepted by bravo, waiting for the result (Ctrl+C stops waiting, not the task)
+//	accepted by bravo, waiting for the result (Ctrl+C stops waiting, not the job)
 //	test accuracy 0.9788
 //	saved 2 file(s) to ~/.edgegrid/primary/results/3f2b8c1e-…:      // on stderr
 //
-//	$ edgegrid task send --dir ./job -- sh fail.sh               // exits 1
+//	$ edgegrid job send --dir ./job -- sh fail.sh               // exits 1
 //	…
-//	bravo: task failed: [sh fail.sh]: exit status 3 (stderr: "boom\n")
+//	bravo: job failed: [sh fail.sh]: exit status 3 (stderr: "boom\n")
 //
-//	$ edgegrid task send --dir ./job -- python3 train.py         // bravo hasn't allowed us, exits 1
+//	$ edgegrid job send --dir ./job -- python3 train.py         // bravo hasn't allowed us, exits 1
 //	dispatch failed: bravo: peer refused the transfer: this node is not accepting jobs from you
-//	no peer accepted the task
-func runTaskSend(t *task.Task, jobDir string) {
+//	no peer accepted the job
+func runJobSend(t *job.Job, jobDir string) {
 	cfg := node.LoadConfig()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -346,14 +346,14 @@ func runTaskSend(t *task.Task, jobDir string) {
 		fmt.Fprintf(os.Stderr, "dispatch failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("accepted by %s, waiting for the result (Ctrl+C stops waiting, not the task)\n", peer.Hostname)
+	fmt.Printf("accepted by %s, waiting for the result (Ctrl+C stops waiting, not the job)\n", peer.Hostname)
 
 	resp, err := nodeAgent.AwaitResult(ctx, peer, t.ID)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = errors.New("stopped waiting")
 		}
-		fmt.Fprintf(os.Stderr, "%v: task %s may still be running on %s\n", err, t.ID, peer.Hostname)
+		fmt.Fprintf(os.Stderr, "%v: job %s may still be running on %s\n", err, t.ID, peer.Hostname)
 		os.Exit(1)
 	}
 	if err := resp.Err(); err != nil {

@@ -1,4 +1,4 @@
-package task
+package job
 
 import (
 	"bytes"
@@ -42,12 +42,12 @@ func TestCheckJobPath(t *testing.T) {
 		{"data/" + strings.Repeat("a", 300), false},
 	}
 	for _, c := range cases {
-		err := CheckJobPath(c.path)
+		err := CheckPath(c.path)
 		if c.ok && err != nil {
-			t.Errorf("CheckJobPath(%q) = %v, want nil", c.path, err)
+			t.Errorf("CheckPath(%q) = %v, want nil", c.path, err)
 		}
 		if !c.ok && err == nil {
-			t.Errorf("CheckJobPath(%q) = nil, want an error", c.path)
+			t.Errorf("CheckPath(%q) = nil, want an error", c.path)
 		}
 	}
 }
@@ -85,7 +85,7 @@ func TestListJobFilesSkipsHidden(t *testing.T) {
 		"data/.DS_Store":              "x",
 		"empty/":                      "",
 	})
-	files, err := ListJobFiles(dir)
+	files, err := ListFiles(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +98,14 @@ func TestListJobFilesSkipsHidden(t *testing.T) {
 		t.Errorf("paths = %q, want %q", got, want)
 	}
 	// from: printf "print('hi')\n" | sha256sum
-	wantTrain := JobFile{Path: "train.py", Size: 12, SHA256: "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"}
+	wantTrain := File{Path: "train.py", Size: 12, SHA256: "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"}
 	if files[2] != wantTrain {
 		t.Errorf("train.py = %+v, want %+v", files[2], wantTrain)
 	}
 }
 
 func TestListJobFilesRefusesADeviceName(t *testing.T) {
-	_, err := ListJobFiles(jobDir(t, map[string]string{"train.py": "x", "nul.txt": "x"}))
+	_, err := ListFiles(jobDir(t, map[string]string{"train.py": "x", "nul.txt": "x"}))
 	if err == nil || !strings.Contains(err.Error(), "unsafe file path") {
 		t.Errorf("err = %v, want an unsafe path refusal", err)
 	}
@@ -116,7 +116,7 @@ func TestListJobFilesRefusesALink(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "data")); err != nil {
 		t.Skip("can't make links here:", err)
 	}
-	_, err := ListJobFiles(dir)
+	_, err := ListFiles(dir)
 	if err == nil || !strings.Contains(err.Error(), "data is a link") {
 		t.Errorf("err = %v, want a link refusal", err)
 	}
@@ -125,7 +125,7 @@ func TestListJobFilesRefusesALink(t *testing.T) {
 // a real-looking sha256 for list checks; the contents don't matter here
 const fakeSHA = "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de52"
 
-func jobTask(t *testing.T, files ...JobFile) *Task {
+func sampleJob(t *testing.T, files ...File) *Job {
 	t.Helper()
 	tk, err := New("train-mnist", []string{"python", "train.py"})
 	if err != nil {
@@ -136,29 +136,29 @@ func jobTask(t *testing.T, files ...JobFile) *Task {
 }
 
 func TestValidateJob(t *testing.T) {
-	ok := JobFile{Path: "train.py", Size: 12, SHA256: fakeSHA}
+	ok := File{Path: "train.py", Size: 12, SHA256: fakeSHA}
 	cases := []struct {
 		name string
-		edit func(*Task)
+		edit func(*Job)
 		want string // "" means valid
 	}{
-		{"job", func(*Task) {}, ""},
-		{"job without files", func(tk *Task) { tk.Files = nil }, ""},
-		{"run empty string", func(tk *Task) { tk.Run = []string{""} }, "run is empty"},
-		{"run empty list", func(tk *Task) { tk.Run = []string{} }, "run is empty"},
-		{"no run", func(tk *Task) { tk.Run = nil }, "run is empty"},
-		{"no kind", func(tk *Task) { tk.Kind = "" }, "kind is empty"},
-		{"unsafe path", func(tk *Task) { tk.Files = []JobFile{{Path: "../x", SHA256: fakeSHA}} }, "unsafe file path"},
-		{"twice", func(tk *Task) { tk.Files = []JobFile{ok, ok} }, "listed twice"},
-		{"case only", func(tk *Task) {
-			tk.Files = []JobFile{{Path: "Data/x", SHA256: fakeSHA}, {Path: "data/x", SHA256: fakeSHA}}
+		{"job", func(*Job) {}, ""},
+		{"job without files", func(tk *Job) { tk.Files = nil }, ""},
+		{"run empty string", func(tk *Job) { tk.Run = []string{""} }, "run is empty"},
+		{"run empty list", func(tk *Job) { tk.Run = []string{} }, "run is empty"},
+		{"no run", func(tk *Job) { tk.Run = nil }, "run is empty"},
+		{"no kind", func(tk *Job) { tk.Kind = "" }, "kind is empty"},
+		{"unsafe path", func(tk *Job) { tk.Files = []File{{Path: "../x", SHA256: fakeSHA}} }, "unsafe file path"},
+		{"twice", func(tk *Job) { tk.Files = []File{ok, ok} }, "listed twice"},
+		{"case only", func(tk *Job) {
+			tk.Files = []File{{Path: "Data/x", SHA256: fakeSHA}, {Path: "data/x", SHA256: fakeSHA}}
 		}, "differ only in case"},
-		{"negative size", func(tk *Task) { tk.Files = []JobFile{{Path: "x", Size: -1, SHA256: fakeSHA}} }, "negative size"},
-		{"short hash", func(tk *Task) { tk.Files = []JobFile{{Path: "x", SHA256: "abc"}} }, "bad sha256"},
-		{"not hex", func(tk *Task) { tk.Files = []JobFile{{Path: "x", SHA256: strings.Repeat("z", 64)}} }, "bad sha256"},
+		{"negative size", func(tk *Job) { tk.Files = []File{{Path: "x", Size: -1, SHA256: fakeSHA}} }, "negative size"},
+		{"short hash", func(tk *Job) { tk.Files = []File{{Path: "x", SHA256: "abc"}} }, "bad sha256"},
+		{"not hex", func(tk *Job) { tk.Files = []File{{Path: "x", SHA256: strings.Repeat("z", 64)}} }, "bad sha256"},
 	}
 	for _, c := range cases {
-		tk := jobTask(t, ok)
+		tk := sampleJob(t, ok)
 		c.edit(tk)
 		err := tk.Validate()
 		if c.want == "" && err != nil {
@@ -170,16 +170,16 @@ func TestValidateJob(t *testing.T) {
 	}
 }
 
-func TestTaskRoundTripsAndOldVersionIsRefused(t *testing.T) {
+func TestJobRoundTripsAndOldVersionIsRefused(t *testing.T) {
 	var buf bytes.Buffer
-	job := jobTask(t, JobFile{Path: "data/MNIST/raw/x", Size: 5, SHA256: fakeSHA})
-	if err := WriteTask(&buf, job); err != nil {
+	job := sampleJob(t, File{Path: "data/MNIST/raw/x", Size: 5, SHA256: fakeSHA})
+	if err := WriteJob(&buf, job); err != nil {
 		t.Fatal(err)
 	}
 	if v := buf.Bytes()[0]; v != wireVersion {
 		t.Errorf("version = %d, want %d", v, wireVersion)
 	}
-	got, err := ReadTask(&buf)
+	got, err := ReadJob(&buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,17 +187,17 @@ func TestTaskRoundTripsAndOldVersionIsRefused(t *testing.T) {
 		t.Errorf("round trip = %+v", got)
 	}
 
-	// an old "task send hello" from before jobs went as version 1
+	// an old "job send hello" from before jobs went as version 1
 	buf.Reset()
 	buf.Write([]byte{1, 0, 0, 0, 2})
 	buf.WriteString("{}")
-	if _, err := ReadTask(&buf); !errors.Is(err, ErrUnsupportedVersion) {
+	if _, err := ReadJob(&buf); !errors.Is(err, ErrUnsupportedVersion) {
 		t.Errorf("version 1: err = %v, want ErrUnsupportedVersion", err)
 	}
 }
 
 func TestJobWant(t *testing.T) {
-	files := []JobFile{{Path: "train.py"}, {Path: "data/x.bin"}}
+	files := []File{{Path: "train.py"}, {Path: "data/x.bin"}}
 	cases := []struct {
 		name string
 		want []string
@@ -210,10 +210,10 @@ func TestJobWant(t *testing.T) {
 	}
 	for _, c := range cases {
 		var buf bytes.Buffer
-		if err := WriteJobWant(&buf, c.want); err != nil {
+		if err := WriteWant(&buf, c.want); err != nil {
 			t.Fatal(err)
 		}
-		got, err := ReadJobWant(&buf, files)
+		got, err := ReadWant(&buf, files)
 		if c.err == "" {
 			if err != nil || strings.Join(got, " ") != strings.Join(c.want, " ") {
 				t.Errorf("%s: got %v, %v", c.name, got, err)

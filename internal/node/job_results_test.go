@@ -8,30 +8,30 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 func TestDoneRunKeepsItsFilesAndListsThem(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "train")
+	id, err := sendJobID(t, n, "friend", "train")
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.runs.Wait()
 
-	r, err := n.history.Task(db.RoleReceived, id)
+	r, err := n.history.Job(db.RoleReceived, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// only model.pt: the folder and the link are skipped
-	want := db.TaskFile{
+	want := db.JobFile{
 		Name:   "model.pt",
 		Size:   7,
 		SHA256: "33fbcd8470eae125a265eb3f4375137f38ea4dc42f75ac09594bfe1a1c951af6", // printf trained | sha256sum,
 	}
-	if r.Status != db.TaskDone || string(r.Output) != "loss 0.03\n" || len(r.Files) != 1 || r.Files[0] != want {
+	if r.Status != db.JobDone || string(r.Output) != "loss 0.03\n" || len(r.Files) != 1 || r.Files[0] != want {
 		t.Fatalf("row = %+v", r)
 	}
 	dir, _ := resultsDirFor(n.cfg.DataDir, id)
@@ -42,16 +42,16 @@ func TestDoneRunKeepsItsFilesAndListsThem(t *testing.T) {
 }
 
 func TestRunWithoutFilesLeavesNoFolder(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "echo")
+	id, err := sendJobID(t, n, "friend", "echo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.runs.Wait()
 
-	if r, _ := n.history.Task(db.RoleReceived, id); r.Status != db.TaskDone || r.Files != nil {
+	if r, _ := n.history.Job(db.RoleReceived, id); r.Status != db.JobDone || r.Files != nil {
 		t.Errorf("row = %+v, want done with no files", r)
 	}
 	dir, _ := resultsDirFor(n.cfg.DataDir, id)
@@ -61,16 +61,16 @@ func TestRunWithoutFilesLeavesNoFolder(t *testing.T) {
 }
 
 func TestFailedRunDropsItsFiles(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "crash")
+	id, err := sendJobID(t, n, "friend", "crash")
 	if err != nil {
 		t.Fatal(err)
 	}
 	n.runs.Wait()
 
-	if r, _ := n.history.Task(db.RoleReceived, id); r.Status != db.TaskFailed || r.Files != nil {
+	if r, _ := n.history.Job(db.RoleReceived, id); r.Status != db.JobFailed || r.Files != nil {
 		t.Errorf("row = %+v, want failed with no files", r)
 	}
 	dir, _ := resultsDirFor(n.cfg.DataDir, id)
@@ -87,16 +87,16 @@ func TestListResultFilesHashesEachFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// sha256 of "hello world\n", as printed by `printf 'hello world\n' | sha256sum`
-	want := db.TaskFile{Name: "a.txt", Size: 12, SHA256: "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"}
+	want := db.JobFile{Name: "a.txt", Size: 12, SHA256: "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"}
 	if len(files) != 1 || files[0] != want {
 		t.Errorf("files = %+v, want [%+v]", files, want)
 	}
 }
 
 func TestSenderFetchesTheFilesThroughHandlePeer(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
-	id, err := sendTaskID(t, n, "friend", "train")
+	id, err := sendJobID(t, n, "friend", "train")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,15 +108,15 @@ func TestSenderFetchesTheFilesThroughHandlePeer(t *testing.T) {
 		defer close(done)
 		n.handlePeer(peerWho("friend"), discovery.Hello{NodeID: "x", Intent: discovery.IntentResult}, receiver)
 	}()
-	resp, err := task.AskResult(asker, id)
+	resp, err := job.AskResult(asker, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != task.StatusDone || len(resp.Files) != 1 || resp.Files[0].Name != "model.pt" {
+	if resp.Status != job.StatusDone || len(resp.Files) != 1 || resp.Files[0].Name != "model.pt" {
 		t.Fatalf("resp = %+v, want done listing model.pt", resp)
 	}
 	dest := t.TempDir()
-	if err := task.FetchResultFiles(asker, resp.Files, []string{"model.pt"}, dest, nil); err != nil {
+	if err := job.FetchResultFiles(asker, resp.Files, []string{"model.pt"}, dest, nil); err != nil {
 		t.Fatal(err)
 	}
 	asker.Close()

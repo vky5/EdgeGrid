@@ -15,12 +15,12 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 // a test node with what New sets up for jobs: a database and a run context
 // marker is the file the "write" script writes "ran" to, so a test can prove a run happened
-func nodeForTasks(t *testing.T) (n *Node, marker string) {
+func nodeForJobs(t *testing.T) (n *Node, marker string) {
 	t.Helper()
 	n = nodeWithDir(t)
 	marker = filepath.Join(n.cfg.DataDir, "marker")
@@ -54,22 +54,22 @@ func testScript(n *Node, name string) string {
 }
 
 // a one-file job that runs the named test script
-func testJob(t *testing.T, n *Node, name string) (*task.Task, string) {
+func testJob(t *testing.T, n *Node, name string) (*job.Job, string) {
 	t.Helper()
 	tk, src := senderJob(t, name, map[string]string{"run.sh": testScript(n, name)})
 	tk.Run = []string{"sh", "run.sh"}
 	return tk, src
 }
 
-// sends a job through the real handlePeer -> receiveTask -> takeJob path, files and all
-func sendTaskThroughHandlePeer(t *testing.T, n *Node, stableID, name string) error {
+// sends a job through the real handlePeer -> receiveJob -> takeJob path, files and all
+func sendJobThroughHandlePeer(t *testing.T, n *Node, stableID, name string) error {
 	t.Helper()
-	_, err := sendTaskID(t, n, stableID, name)
+	_, err := sendJobID(t, n, stableID, name)
 	return err
 }
 
 // same, but also returns the job's ID
-func sendTaskID(t *testing.T, n *Node, stableID, name string) (string, error) {
+func sendJobID(t *testing.T, n *Node, stableID, name string) (string, error) {
 	t.Helper()
 	tk, src := testJob(t, n, name)
 	return tk.ID, sendJob(t, n, stableID, tk, src, 0)
@@ -79,8 +79,8 @@ func peerWho(stableID string) *apitype.WhoIsResponse {
 	return &apitype.WhoIsResponse{Node: &tailcfg.Node{StableID: tailcfg.StableNodeID(stableID), ComputedName: "peer"}}
 }
 
-func taskHello() discovery.Hello {
-	return discovery.Hello{NodeID: "claimed-id", Intent: discovery.IntentTask}
+func jobHello() discovery.Hello {
+	return discovery.Hello{NodeID: "claimed-id", Intent: discovery.IntentJob}
 }
 
 func trust(t *testing.T, n *Node, stableID string) {
@@ -90,79 +90,79 @@ func trust(t *testing.T, n *Node, stableID string) {
 	}
 }
 
-func TestHandlePeerRefusesATaskWithNoACLEntry(t *testing.T) {
-	n, _ := nodeForTasks(t)
+func TestHandlePeerRefusesAJobWithNoACLEntry(t *testing.T) {
+	n, _ := nodeForJobs(t)
 
-	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop")
-	var refused *task.RefusedError
+	err := sendJobThroughHandlePeer(t, n, "stranger", "noop")
+	var refused *job.RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Offer error = %v, want the receiver's refusal", err)
 	}
 }
 
-func TestHandlePeerRunsATaskForAnAllowedPeer(t *testing.T) {
-	n, _ := nodeForTasks(t)
+func TestHandlePeerRunsAJobForAnAllowedPeer(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
-		t.Fatalf("an allowed peer's task was refused: %v", err)
+	if err := sendJobThroughHandlePeer(t, n, "friend", "noop"); err != nil {
+		t.Fatalf("an allowed peer's job was refused: %v", err)
 	}
 }
 
 // who counts for the job ACL is who Tailscale says, not who the hello claims
-func TestHandlePeerIgnoresTheClaimedNodeIDForTasks(t *testing.T) {
-	n, _ := nodeForTasks(t)
+func TestHandlePeerIgnoresTheClaimedNodeIDForJobs(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "claimed-id")
 
-	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop") // hello says claimed-id, WhoIs says stranger
-	var refused *task.RefusedError
+	err := sendJobThroughHandlePeer(t, n, "stranger", "noop") // hello says claimed-id, WhoIs says stranger
+	var refused *job.RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Offer error = %v, want a refusal: the claimed NodeID was trusted", err)
 	}
 }
 
-// a task with no command is refused before the verdict, and before accept claims the slot
-func TestHandlePeerRefusesATaskWithoutACommand(t *testing.T) {
-	n, _ := nodeForTasks(t)
+// a job with no command is refused before the verdict, and before accept claims the slot
+func TestHandlePeerRefusesAJobWithoutACommand(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
-	hello := &task.Task{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
+	hello := &job.Job{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
 	var err error
 
 	sender, receiver := net.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		n.handlePeer(peerWho("friend"), taskHello(), receiver)
+		n.handlePeer(peerWho("friend"), jobHello(), receiver)
 	}()
-	err = task.WriteTask(sender, hello)
+	err = job.WriteJob(sender, hello)
 	if err == nil {
-		err = task.ReadVerdict(sender)
+		err = job.ReadVerdict(sender)
 	}
 	sender.Close()
 	<-done
 
-	var refused *task.RefusedError
+	var refused *job.RefusedError
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "run is empty") {
 		t.Fatalf("err = %v, want the run-is-empty refusal", err)
 	}
-	if !n.taskSlot.TryClaim() {
-		t.Error("a task without a command left the slot claimed")
+	if !n.jobSlot.TryClaim() {
+		t.Error("a job without a command left the slot claimed")
 	}
 }
 
 // the job's own script really runs on the receiver
 func TestHandlePeerRunsTheJob(t *testing.T) {
-	n, marker := nodeForTasks(t)
+	n, marker := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "write"); err != nil {
+	if err := sendJobThroughHandlePeer(t, n, "friend", "write"); err != nil {
 		t.Fatal(err)
 	}
 	n.runs.Wait()
 
 	got, err := os.ReadFile(marker)
 	if err != nil {
-		t.Fatalf("the task never ran: %v", err)
+		t.Fatalf("the job never ran: %v", err)
 	}
 	if string(got) != "ran" {
 		t.Errorf("marker = %q, want ran", got)
@@ -170,30 +170,30 @@ func TestHandlePeerRunsTheJob(t *testing.T) {
 }
 
 // the slot is freed when the run ends, not when the connection closes
-// so a second task is taken once the first run is done
-func TestHandlePeerReleasesTheTaskSlotAfterTheRun(t *testing.T) {
-	n, _ := nodeForTasks(t)
+// so a second job is taken once the first run is done
+func TestHandlePeerReleasesTheJobSlotAfterTheRun(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
-		t.Fatalf("first task failed: %v", err)
+	if err := sendJobThroughHandlePeer(t, n, "friend", "noop"); err != nil {
+		t.Fatalf("first job failed: %v", err)
 	}
 	n.runs.Wait()
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
-		t.Fatalf("second task after the first finished was refused: %v", err)
+	if err := sendJobThroughHandlePeer(t, n, "friend", "noop"); err != nil {
+		t.Fatalf("second job after the first finished was refused: %v", err)
 	}
 }
 
 // while a run is going the slot stays taken, even after the connection has closed
-func TestHandlePeerRefusesATaskWhileAnotherIsRunning(t *testing.T) {
-	n, _ := nodeForTasks(t)
+func TestHandlePeerRefusesAJobWhileAnotherIsRunning(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
-		t.Fatalf("first task failed: %v", err)
+	if err := sendJobThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
+		t.Fatalf("first job failed: %v", err)
 	}
-	err := sendTaskThroughHandlePeer(t, n, "friend", "noop")
-	var refused *task.RefusedError
+	err := sendJobThroughHandlePeer(t, n, "friend", "noop")
+	var refused *job.RefusedError
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "already running") {
 		t.Fatalf("Offer error = %v, want a busy refusal", err)
 	}
@@ -201,7 +201,7 @@ func TestHandlePeerRefusesATaskWhileAnotherIsRunning(t *testing.T) {
 
 // if the verdict can't be written because the sender hung up, the slot must not stay taken forever
 func TestHandlePeerFreesTheSlotWhenTheVerdictCannotBeSent(t *testing.T) {
-	n, _ := nodeForTasks(t)
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
 	tk, _ := testJob(t, n, "noop")
@@ -210,40 +210,40 @@ func TestHandlePeerFreesTheSlotWhenTheVerdictCannotBeSent(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		n.handlePeer(peerWho("friend"), taskHello(), receiver)
+		n.handlePeer(peerWho("friend"), jobHello(), receiver)
 	}()
 
-	if err := task.WriteTask(sender, tk); err != nil {
+	if err := job.WriteJob(sender, tk); err != nil {
 		t.Fatal(err)
 	}
 	sender.Close() // hang up before reading the verdict
 	<-done
 
-	if !n.taskSlot.TryClaim() {
+	if !n.jobSlot.TryClaim() {
 		t.Error("slot still claimed after the verdict write failed")
 	}
-	if rec, err := n.history.Task(db.RoleReceived, tk.ID); err != nil || rec.Status != db.TaskFailed {
-		t.Errorf("row = %+v, err = %v, want failed: the task never ran", rec, err)
+	if rec, err := n.history.Job(db.RoleReceived, tk.ID); err != nil || rec.Status != db.JobFailed {
+		t.Errorf("row = %+v, err = %v, want failed: the job never ran", rec, err)
 	}
 }
 
-// Close cancels a running task instead of waiting out its full duration.
-func TestCloseStopsARunningTask(t *testing.T) {
-	n, _ := nodeForTasks(t)
+// Close cancels a running job instead of waiting out its full duration.
+func TestCloseStopsARunningJob(t *testing.T) {
+	n, _ := nodeForJobs(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
+	if err := sendJobThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
 		t.Fatal(err)
 	}
 
 	start := time.Now()
 	n.Close()
 	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("Close took %v, want it to cancel the 30s task", took)
+		t.Errorf("Close took %v, want it to cancel the 30s job", took)
 	}
-	if !n.taskSlot.TryClaim() {
-		t.Error("slot still claimed after Close stopped the task")
+	if !n.jobSlot.TryClaim() {
+		t.Error("slot still claimed after Close stopped the job")
 	}
 }
 
-func asRefused(err error, target **task.RefusedError) bool { return errors.As(err, target) }
+func asRefused(err error, target **job.RefusedError) bool { return errors.As(err, target) }

@@ -12,11 +12,11 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
-// the folder holding each job's files while it runs, inside the data folder, e.g. runs/<task-id>
-const taskRunsDir = "runs"
+// the folder holding each job's files while it runs, inside the data folder, e.g. runs/<job-id>
+const jobRunsDir = "runs"
 
 // how long a job's files may take to arrive in all, the same 30 minutes as any sent file
 const jobFilesTimeout = blobSendTimeout
@@ -28,39 +28,39 @@ const jobFilesTimeout = blobSendTimeout
 //	7 files, 52.5 MiB in total, 2 GB free         → nil
 //	7 files, 52.5 MiB in total, 200 MB free       → "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
 //	2 files, 8 GB + 4 GB                          → "job files are more than 10737418240 bytes in total; this node accepts at most 10737418240"
-func (a *Node) checkJobSpace(label string, files []task.JobFile) error {
+func (a *Node) checkJobSpace(label string, files []job.File) error {
 	limit := maxBlobBytes(a.cfg.DataDir)
 	var total int64
 	for _, f := range files {
 		// compared before adding, so huge sizes from a peer can't wrap the total around
 		if f.Size > limit-total {
-			log.Printf("task: refused job from %s: files over the %d-byte limit", label, limit)
+			log.Printf("job: refused job from %s: files over the %d-byte limit", label, limit)
 			return fmt.Errorf("job files are more than %d bytes in total; this node accepts at most %d", limit, limit)
 		}
 		total += f.Size
 	}
 
-	dir := filepath.Join(a.cfg.DataDir, taskRunsDir)
+	dir := filepath.Join(a.cfg.DataDir, jobRunsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		log.Printf("task: runs folder %s: %v", dir, err)
+		log.Printf("job: runs folder %s: %v", dir, err)
 		return errors.New("this node could not store the job's files")
 	}
 	if err := checkFreeSpace(dir, total); err != nil {
-		log.Printf("task: refused job from %s: %v", label, err)
+		log.Printf("job: refused job from %s: %v", label, err)
 		return err
 	}
 	return nil
 }
 
 // where a job's files land and its command will run, as a full path
-// the task ID is already checked to be a UUID, so it is safe as a folder name
+// the job ID is already checked to be a UUID, so it is safe as a folder name
 //
-//	dataDir "./data2", task a7d40e19-…  → "/home/bravo/edgegrid/data2/runs/a7d40e19-…"
-func jobDirFor(dataDir, taskID string) (string, error) {
-	return filepath.Abs(filepath.Join(dataDir, taskRunsDir, taskID))
+//	dataDir "./data2", job a7d40e19-…  → "/home/bravo/edgegrid/data2/runs/a7d40e19-…"
+func jobDirFor(dataDir, jobID string) (string, error) {
+	return filepath.Abs(filepath.Join(dataDir, jobRunsDir, jobID))
 }
 
-// asks for all of a job's files right after the yes, and saves each one under runs/<task-id>/
+// asks for all of a job's files right after the yes, and saves each one under runs/<job-id>/
 // each file must match the offer's size and sha256; it is written under a hidden name and renamed once checked,
 // and a job path can never be hidden, so that name can't clash with another file of the job
 //
@@ -69,14 +69,14 @@ func jobDirFor(dataDir, taskID string) (string, error) {
 //	sender sends a train.py whose size or hash differs from its offer → refused before any chunk, error
 //	connection drops halfway                                         → error; the caller deletes the folder
 //	nothing moves for 60s, or 30 minutes pass in all                 → error, the same way
-func (a *Node) receiveJobFiles(conn net.Conn, t *task.Task, dir string) error {
+func (a *Node) receiveJobFiles(conn net.Conn, t *job.Job, dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("job folder: %w", err)
 	}
 
 	// nothing is kept from earlier attempts yet, so every file is wanted
 	want := make([]string, len(t.Files))
-	byPath := make(map[string]task.JobFile, len(t.Files))
+	byPath := make(map[string]job.File, len(t.Files))
 	for i, f := range t.Files {
 		want[i] = f.Path
 		byPath[f.Path] = f
@@ -85,7 +85,7 @@ func (a *Node) receiveJobFiles(conn net.Conn, t *task.Task, dir string) error {
 	began := time.Now()
 	refreshDeadline(conn, began, idleTimeout, jobFilesTimeout)
 	defer conn.SetDeadline(time.Time{}) //nolint:errcheck // best-effort clear
-	if err := task.WriteJobWant(conn, want); err != nil {
+	if err := job.WriteWant(conn, want); err != nil {
 		return err
 	}
 	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, jobFilesTimeout) }
@@ -116,12 +116,12 @@ func (a *Node) receiveJobFiles(conn net.Conn, t *task.Task, dir string) error {
 	return nil
 }
 
-// takes a job's files after the yes, then runs it in the background like any task
+// takes a job's files after the yes, then runs it in the background like any job
 // the slot is freed and the job's folder deleted once the run ends, or at once if the files don't arrive
 //
 //	all files arrive          → the run starts; the connection can close
 //	a file is wrong or late   → failed, "job files didn't arrive", the reason in this node's log
-func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
+func (a *Node) takeJob(conn net.Conn, t *job.Job, label string) {
 	dir, err := jobDirFor(a.cfg.DataDir, t.ID)
 	if err == nil {
 		err = a.receiveJobFiles(conn, t, dir)
@@ -130,17 +130,17 @@ func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
 		if dir != "" {
 			os.RemoveAll(dir)
 		}
-		a.taskSlot.Release()
+		a.jobSlot.Release()
 		// the reason can name this node's folders, so it goes to the log, not to the sender
-		log.Printf("task: job %q (%s) from %s: files didn't arrive: %v", t.ID, t.Kind, label, err)
-		a.finishTask(t, db.TaskFailed, nil, "job files didn't arrive", nil)
+		log.Printf("job: %q (%s) from %s: files didn't arrive: %v", t.ID, t.Kind, label, err)
+		a.finishJob(t, db.JobFailed, nil, "job files didn't arrive", nil)
 		return
 	}
-	log.Printf("task: job %q (%s) from %s: %d file(s) arrived, running %v", t.ID, t.Kind, label, len(t.Files), t.Run)
+	log.Printf("job: %q (%s) from %s: %d file(s) arrived, running %v", t.ID, t.Kind, label, len(t.Files), t.Run)
 	a.runs.Go(func() {
-		defer a.taskSlot.Release()
+		defer a.jobSlot.Release()
 		defer os.RemoveAll(dir)
-		a.runTask(t, label)
+		a.runJob(t, label)
 	})
 }
 
@@ -148,19 +148,19 @@ func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
 // each file is checked against the offer again first, so a file saved after listing is caught here with a clear reason
 //
 //	want [train.py data/x.bin]                     → both sent, nil
-//	train.py edited after ListJobFiles             → "train.py changed after it was listed; send again"
+//	train.py edited after ListFiles             → "train.py changed after it was listed; send again"
 //	data/x.bin replaced by a link after listing    → "data/x.bin is no longer a plain file"
 //	peer refuses or drops a file                   → that error
-func (a *Node) sendJobFiles(conn net.Conn, t *task.Task, dir, peerName string) error {
+func (a *Node) sendJobFiles(conn net.Conn, t *job.Job, dir, peerName string) error {
 	began := time.Now()
 	refreshDeadline(conn, began, idleTimeout, jobFilesTimeout)
 	defer conn.SetDeadline(time.Time{}) //nolint:errcheck // best-effort clear
 
-	want, err := task.ReadJobWant(conn, t.Files)
+	want, err := job.ReadWant(conn, t.Files)
 	if err != nil {
 		return err
 	}
-	byPath := make(map[string]task.JobFile, len(t.Files))
+	byPath := make(map[string]job.File, len(t.Files))
 	var total int64
 	for _, f := range t.Files {
 		byPath[f.Path] = f
@@ -168,7 +168,7 @@ func (a *Node) sendJobFiles(conn net.Conn, t *task.Task, dir, peerName string) e
 	for _, p := range want {
 		total += byPath[p].Size
 	}
-	log.Printf("task: job %q: sending %d file(s), %s, to %s", t.ID, len(want), formatBytes(uint64(total)), peerName)
+	log.Printf("job: %q: sending %d file(s), %s, to %s", t.ID, len(want), formatBytes(uint64(total)), peerName)
 	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, jobFilesTimeout) }
 
 	for _, p := range want {

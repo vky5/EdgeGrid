@@ -10,7 +10,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
+	"github.com/edgegrid/edgegrid/internal/job"
 )
 
 // node with a database and run tracking, stopped after the test
@@ -22,13 +22,13 @@ func checkingNode(t *testing.T) *Node {
 	return n
 }
 
-// records count tasks sent to bravo and returns their IDs, e.g. 30 for the pool test
-func sendTasks(t *testing.T, n *Node, count int) []string {
+// records count jobs sent to bravo and returns their IDs, e.g. 30 for the pool test
+func sendJobs(t *testing.T, n *Node, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
 	for i := range ids {
-		tk, _ := task.New("slow", []string{"true"})
-		n.recordSentTask(tk, bravo)
+		tk, _ := job.New("slow", []string{"true"})
+		n.recordSentJob(tk, bravo)
 		ids[i] = tk.ID
 	}
 	return ids
@@ -37,63 +37,63 @@ func sendTasks(t *testing.T, n *Node, count int) []string {
 // peer list where bravo is online
 func bravoOnline(context.Context) (map[string]discovery.Peer, error) { return online, nil }
 
-// a time when every task sent just now is due, 11 min from now
+// a time when every job sent just now is due, 11 min from now
 func afterFirstCheck() time.Time { return time.Now().Add(db.FirstCheckAfter + time.Minute) }
 
-func TestFeedClaimsEachDueTaskOnceAndSetsItsNextCheck(t *testing.T) {
+func TestFeedClaimsEachDueJobOnceAndSetsItsNextCheck(t *testing.T) {
 	n := checkingNode(t)
-	ids := sendTasks(t, n, 3)
+	ids := sendJobs(t, n, 3)
 	now := afterFirstCheck()
-	jobs := make(chan checkJob, 10)
+	checks := make(chan dueCheck, 10)
 
-	n.feedDueTasks(context.Background(), jobs, bravoOnline, now)
-	if len(jobs) != 3 {
-		t.Fatalf("first round handed out %d tasks, want 3", len(jobs))
+	n.feedDueJobs(context.Background(), checks, bravoOnline, now)
+	if len(checks) != 3 {
+		t.Fatalf("first round handed out %d jobs, want 3", len(checks))
 	}
 	for range 3 {
-		if job := <-jobs; job.rec.Attempts != 1 || job.peers[bravo.ID].Hostname != "bravo" {
-			t.Errorf("job = %+v, want attempt 1 with bravo in the peer list", job)
+		if c := <-checks; c.rec.Attempts != 1 || c.peers[bravo.ID].Hostname != "bravo" {
+			t.Errorf("c = %+v, want attempt 1 with bravo in the peer list", c)
 		}
 	}
 	for _, id := range ids {
-		rec, _ := n.history.Task(db.RoleSent, id)
+		rec, _ := n.history.Job(db.RoleSent, id)
 		if want := now.Add(20 * time.Minute); rec.Attempts != 1 || rec.NextCheckAt.Unix() != want.Unix() {
 			t.Errorf("row: attempts %d, next check %v, want 1 and %v", rec.Attempts, rec.NextCheckAt, want)
 		}
 	}
 
-	n.feedDueTasks(context.Background(), jobs, bravoOnline, now)
-	if len(jobs) != 0 {
-		t.Errorf("same minute again handed out %d tasks, want 0", len(jobs))
+	n.feedDueJobs(context.Background(), checks, bravoOnline, now)
+	if len(checks) != 0 {
+		t.Errorf("same minute again handed out %d jobs, want 0", len(checks))
 	}
 }
 
 func TestFeedSkipsTheRoundWithoutAPeerList(t *testing.T) {
 	n := checkingNode(t)
-	ids := sendTasks(t, n, 1)
-	jobs := make(chan checkJob, 1)
+	ids := sendJobs(t, n, 1)
+	checks := make(chan dueCheck, 1)
 	noList := func(context.Context) (map[string]discovery.Peer, error) {
 		return nil, errors.New("tailscale not ready")
 	}
 
-	n.feedDueTasks(context.Background(), jobs, noList, afterFirstCheck())
-	if len(jobs) != 0 {
-		t.Error("handed out a task with no peer list")
+	n.feedDueJobs(context.Background(), checks, noList, afterFirstCheck())
+	if len(checks) != 0 {
+		t.Error("handed out a job with no peer list")
 	}
-	if rec, _ := n.history.Task(db.RoleSent, ids[0]); rec.Attempts != 0 {
+	if rec, _ := n.history.Job(db.RoleSent, ids[0]); rec.Attempts != 0 {
 		t.Errorf("claimed with no peer list: attempts %d", rec.Attempts)
 	}
 }
 
 func TestChecksNeverRunMoreThanTheWorkerCount(t *testing.T) {
 	n := checkingNode(t)
-	ids := sendTasks(t, n, 30)
+	ids := sendJobs(t, n, 30)
 
 	var mu sync.Mutex
 	inFlight, most := 0, 0
 	asked := map[string]int{}
 	var calls atomic.Int32
-	ask := func(_ context.Context, _ discovery.Peer, id string) (task.ResultResponse, error) {
+	ask := func(_ context.Context, _ discovery.Peer, id string) (job.ResultResponse, error) {
 		mu.Lock()
 		inFlight++
 		most = max(most, inFlight)
@@ -104,10 +104,10 @@ func TestChecksNeverRunMoreThanTheWorkerCount(t *testing.T) {
 		inFlight--
 		mu.Unlock()
 		calls.Add(1)
-		return task.ResultResponse{Status: task.StatusDone, Output: []byte("ok")}, nil
+		return job.ResultResponse{Status: job.StatusDone, Output: []byte("ok")}, nil
 	}
 
-	n.runTaskChecks(context.Background(), 5, time.Hour, ask, bravoOnline, afterFirstCheck)
+	n.runJobChecks(context.Background(), 5, time.Hour, ask, bravoOnline, afterFirstCheck)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for calls.Load() < 30 && time.Now().Before(deadline) {
@@ -123,13 +123,13 @@ func TestChecksNeverRunMoreThanTheWorkerCount(t *testing.T) {
 			t.Errorf("%s asked %d times, want 1", id, asked[id])
 		}
 	}
-	waitForStatus(t, n, ids, db.TaskDone)
+	waitForStatus(t, n, ids, db.JobDone)
 }
 
 func TestChecksStopWhenStartsContextEnds(t *testing.T) {
 	n := checkingNode(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	n.runTaskChecks(ctx, 5, time.Hour, nil, bravoOnline, time.Now)
+	n.runJobChecks(ctx, 5, time.Hour, nil, bravoOnline, time.Now)
 	cancel()
 
 	done := make(chan struct{})
@@ -141,23 +141,23 @@ func TestChecksStopWhenStartsContextEnds(t *testing.T) {
 	}
 }
 
-func TestTaskCheckWorkersSetting(t *testing.T) {
+func TestJobCheckWorkersSetting(t *testing.T) {
 	cases := map[string]int{"": 5, "3": 3, "0": 5, "-2": 5, "lots": 5}
 	for value, want := range cases {
-		t.Setenv("TASK_CHECK_WORKERS", value)
-		if got := taskCheckWorkers(); got != want {
-			t.Errorf("TASK_CHECK_WORKERS=%q: got %d, want %d", value, got, want)
+		t.Setenv("JOB_CHECK_WORKERS", value)
+		if got := jobCheckWorkers(); got != want {
+			t.Errorf("JOB_CHECK_WORKERS=%q: got %d, want %d", value, got, want)
 		}
 	}
 }
 
 // waits up to 5 s for every sent row to reach want, e.g. all done
-func waitForStatus(t *testing.T, n *Node, ids []string, want db.TaskStatus) {
+func waitForStatus(t *testing.T, n *Node, ids []string, want db.JobStatus) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for _, id := range ids {
 		for {
-			rec, _ := n.history.Task(db.RoleSent, id)
+			rec, _ := n.history.Job(db.RoleSent, id)
 			if rec.Status == want {
 				break
 			}

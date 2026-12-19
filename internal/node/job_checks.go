@@ -9,31 +9,31 @@ import (
 	"github.com/edgegrid/edgegrid/internal/discovery"
 )
 
-// how this node goes back and asks about tasks it sent
-// runs inside `up` and the dashboard, never inside `task send`
+// how this node goes back and asks about jobs it sent
+// runs inside `up` and the dashboard, never inside `job send`
 //
 //	once at startup, then every checkEvery (1 minute)
 //	┌──────────────────────────────────────┐
-//	│ feeder, 1 goroutine (feedDueTasks)   │
+//	│ feeder, 1 goroutine (feedDueJobs)    │
 //	│                                      │
-//	│ 1. which sent tasks are due?  ───────┼──► tasks table (DueSentTasks)
+//	│ 1. which sent jobs are due?  ────────┼──► jobs table (DueSentJobs)
 //	│ 2. who is on the network right now? ─┼──► Tailscale (currentPeers)
 //	│    no answer: skip this round        │
-//	│ 3. claim each due task        ───────┼──► tasks table (ClaimSentTask):
+//	│ 3. claim each due job        ────────┼──► jobs table (ClaimSentJob):
 //	│    claim failed: skip it             │    attempts + 1,
 //	│                                      │    next check = now + checkWait
 //	│ 4. put it on the channel             │
 //	└──────────────────┬───────────────────┘
 //	                   │
 //	                   ▼
-//	      ══════════ jobs channel ══════════   feeder waits here while
+//	      ══════════ checks channel ══════════   feeder waits here while
 //	        │      │      │      │      │      every worker is busy
 //	        ▼      ▼      ▼      ▼      ▼
 //	      ┌────┐ ┌────┐ ┌────┐ ┌────┐ ┌────┐
-//	      │ w1 │ │ w2 │ │ w3 │ │ w4 │ │ w5 │   TASK_CHECK_WORKERS, default 5
+//	      │ w1 │ │ w2 │ │ w3 │ │ w4 │ │ w5 │   JOB_CHECK_WORKERS, default 5
 //	      └─┬──┘ └────┘ └────┘ └────┘ └────┘
 //	        │
-//	        │  each worker, one task at a time (checkSentTask):
+//	        │  each worker, one job at a time (checkSentJob):
 //	        │
 //	        │  other node offline or gone?   don't dial
 //	        │  otherwise ask it ───────────────────────────►  other node
@@ -45,16 +45,16 @@ import (
 //	        │  no answer, ≥ 7 days   → lost: "no answer from <host>"
 //	        ▼
 
-// how often feeder checks in the db for the task
+// how often feeder checks in the db for the job
 const checkEvery = time.Minute
 
-// most due tasks the feeder reads from the table in one look
+// most due jobs the feeder reads from the table in one look
 // e.g. 250 overdue after a week off: 100 now, 100 next minute, 50 after that
 const maxDuePerRound = 100
 
 // package feeder gives to a worker
-type checkJob struct {
-	rec   db.TaskRecord             // the task we are checking
+type dueCheck struct {
+	rec   db.JobRecord              // the job we are checking
 	peers map[string]discovery.Peer // who was online when feeder ran
 }
 
@@ -62,47 +62,47 @@ type checkJob struct {
 // e.g. bravo's ID → bravo, online
 type peersFunc func(ctx context.Context) (map[string]discovery.Peer, error)
 
-// starts the feeder and workers, if this node keeps a task history
-// called from Start, so `up` and the dashboard run it and `task send` doesn't
-func (a *Node) startTaskChecks(ctx context.Context) {
+// starts the feeder and workers, if this node keeps a job history
+// called from Start, so `up` and the dashboard run it and `job send` doesn't
+func (a *Node) startJobChecks(ctx context.Context) {
 	if a.history == nil {
 		return
 	}
-	a.runTaskChecks(ctx, a.cfg.TaskCheckWorkers, checkEvery, a.askResult, a.currentPeers, time.Now)
+	a.runJobChecks(ctx, a.cfg.JobCheckWorkers, checkEvery, a.askResult, a.currentPeers, time.Now)
 }
 
-// starts one feeder and the workers, joined by the jobs channel
+// starts one feeder and the workers, joined by the checks channel
 // e.g. 5 workers, and a feeder that looks now and then every minute
-func (a *Node) runTaskChecks(startCtx context.Context, workers int, interval time.Duration, ask askFunc, peers peersFunc, now func() time.Time) {
+func (a *Node) runJobChecks(startCtx context.Context, workers int, interval time.Duration, ask askFunc, peers peersFunc, now func() time.Time) {
 	// stops on Ctrl+C or when the node closes, whichever comes first
 	ctx, cancel := context.WithCancel(a.runCtx)
 	stop := context.AfterFunc(startCtx, cancel)
 
 	// no room inside, so each send waits for a free worker
-	// and the channel hands each task to exactly one worker
-	jobs := make(chan checkJob)
+	// and the channel hands each job to exactly one worker
+	checks := make(chan dueCheck)
 
-	// the workers, e.g. 5: each takes a task off the channel, checks it, takes the next
+	// the workers, e.g. 5: each takes a job off the channel, checks it, takes the next
 	// they stop when the feeder closes the channel
 	for range workers {
 		a.runs.Go(func() {
-			for job := range jobs {
-				a.checkSentTask(ctx, ask, job.rec, job.peers, now())
+			for c := range checks {
+				a.checkSentJob(ctx, ask, c.rec, c.peers, now())
 			}
 		})
 	}
 
-	// the feeder, just one: looks for due tasks now, then every interval, until shutdown
+	// the feeder, just one: looks for due jobs now, then every interval, until shutdown
 	// counted on a.runs like the workers, so Close waits for both before closing the db
 	a.runs.Go(func() {
 		defer stop()
 		defer cancel()
-		defer close(jobs) // tells the workers there is nothing more coming
+		defer close(checks) // tells the workers there is nothing more coming
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
-			a.feedDueTasks(ctx, jobs, peers, now())
+			a.feedDueJobs(ctx, checks, peers, now())
 			select {
 			case <-ctx.Done():
 				return
@@ -112,28 +112,28 @@ func (a *Node) runTaskChecks(startCtx context.Context, workers int, interval tim
 	})
 }
 
-// claims each due task, then hands it to a free worker
+// claims each due job, then hands it to a free worker
 // e.g. 12 due: hands out 5, then the next one each time a worker frees up
-func (a *Node) feedDueTasks(ctx context.Context, jobs chan<- checkJob, peers peersFunc, now time.Time) {
-	due, err := a.history.DueSentTasks(now, maxDuePerRound)
+func (a *Node) feedDueJobs(ctx context.Context, checks chan<- dueCheck, peers peersFunc, now time.Time) {
+	due, err := a.history.DueSentJobs(now, maxDuePerRound)
 	if err != nil {
-		log.Printf("task: list tasks due a check: %v", err)
+		log.Printf("job: list jobs due a check: %v", err)
 		return
 	}
 	if len(due) == 0 {
 		return
 	}
 	// no peer list means every node looks offline,
-	// so skip the round rather than give up on week-old tasks
+	// so skip the round rather than give up on week-old jobs
 	online, err := peers(ctx)
 	if err != nil {
-		log.Printf("task: skipping this round of checks, no peer list: %v", err)
+		log.Printf("job: skipping this round of checks, no peer list: %v", err)
 		return
 	}
 	for _, rec := range due {
-		claimed, err := a.history.ClaimSentTask(rec.TaskID, now, now.Add(checkWait(rec.Attempts+1)))
+		claimed, err := a.history.ClaimSentJob(rec.JobID, now, now.Add(checkWait(rec.Attempts+1)))
 		if err != nil {
-			log.Printf("task: %q: claim for a check: %v", rec.TaskID, err)
+			log.Printf("job: %q: claim for a check: %v", rec.JobID, err)
 			continue
 		}
 		if !claimed {
@@ -141,7 +141,7 @@ func (a *Node) feedDueTasks(ctx context.Context, jobs chan<- checkJob, peers pee
 		}
 		rec.Attempts++
 		select {
-		case jobs <- checkJob{rec: rec, peers: online}:
+		case checks <- dueCheck{rec: rec, peers: online}:
 		case <-ctx.Done():
 			return
 		}

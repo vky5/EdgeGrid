@@ -29,18 +29,18 @@ type Config struct {
 	TailscaleAuthKey  string // tsnet auth key for joining the tailnet (optional; falls back to interactive login)
 	TailscaleHostname string // name on the tailnet (default: OS hostname plus a random suffix)
 
-	TaskCheckWorkers int // how many sent tasks we check on at once, e.g. TASK_CHECK_WORKERS=10
+	JobCheckWorkers int // how many sent jobs we check on at once, e.g. JOB_CHECK_WORKERS=10
 }
 
-// sent tasks checked at once when TASK_CHECK_WORKERS isn't set
-const defaultTaskCheckWorkers = 5
+// sent jobs checked at once when JOB_CHECK_WORKERS isn't set
+const defaultJobCheckWorkers = 5
 
-// reads TASK_CHECK_WORKERS, falling back to 5
+// reads JOB_CHECK_WORKERS, falling back to 5
 // e.g. "3" → 3; "", "0" or "lots" → 5
-func taskCheckWorkers() int {
-	n, err := strconv.Atoi(os.Getenv("TASK_CHECK_WORKERS"))
+func jobCheckWorkers() int {
+	n, err := strconv.Atoi(os.Getenv("JOB_CHECK_WORKERS"))
 	if err != nil || n < 1 {
-		return defaultTaskCheckWorkers
+		return defaultJobCheckWorkers
 	}
 	return n
 }
@@ -109,7 +109,7 @@ func loadConfigOnce() *Config {
 		ProfileName:       profileName,
 		TailscaleAuthKey:  firstNonEmpty(*tsAuthKey, os.Getenv("TS_AUTHKEY")),
 		TailscaleHostname: finalTailscaleHostname,
-		TaskCheckWorkers:  taskCheckWorkers(),
+		JobCheckWorkers:   jobCheckWorkers(),
 	}
 }
 

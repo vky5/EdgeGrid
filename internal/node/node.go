@@ -1,5 +1,5 @@
 // Package node is one EdgeGrid node: it joins the tailnet, talks to peers,
-// and sends and receives files and tasks.
+// and sends and receives files and jobs.
 package node
 
 import (
@@ -39,7 +39,7 @@ func NewWithLogging(
 	return nodeAgent, closeLog, nil
 }
 
-// one running EdgeGrid node: its tailnet connection, database and task runner
+// one running EdgeGrid node: its tailnet connection, database and job runner
 type Node struct {
 	cfg         *Config
 	tsnetServer *tsnet.Server
@@ -49,16 +49,16 @@ type Node struct {
 	closeOnce sync.Once
 	lock      *profileLock // this profile's lock, held until Close
 	transfers registry
-	taskSlot  TaskSlot
-	// task IDs whose result files are downloading right now, so two goroutines never fetch the same task
+	jobSlot   JobSlot
+	// job IDs whose result files are downloading right now, so two goroutines never fetch the same job
 	// the two ways that can happen are written out on fetchResultFiles
 	fetching sync.Map
 
-	runCtx   context.Context // cancelled by Close, which kills any running task
+	runCtx   context.Context // cancelled by Close, which kills any running job
 	stopRuns context.CancelFunc
-	runs     sync.WaitGroup // Close waits on this so no task outlives the node
+	runs     sync.WaitGroup // Close waits on this so no job outlives the node
 
-	// the local database of transfers and tasks, nil if it never opened
+	// the local database of transfers and jobs, nil if it never opened
 	history *db.Store
 }
 
@@ -96,7 +96,7 @@ const dialTimeout = 15 * time.Second
 // joins the tailnet and builds the Node
 func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, error) {
 	// one EdgeGrid per profile, taken before anything touches the profile's folder
-	// so a second one can't share its Tailscale identity or mark its running tasks lost
+	// so a second one can't share its Tailscale identity or mark its running jobs lost
 	lock, err := lockProfile(cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -152,13 +152,13 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 		// a node that can't record history should still send and receive files
 		log.Printf("warning: could not open history database, transfers will not be recorded: %v", err)
 	} else {
-		// mark what a crash left half-done: transfers as interrupted, tasks as lost
+		// mark what a crash left half-done: transfers as interrupted, jobs as lost
 		// two separate steps, so one failing doesn't skip the other
 		if err := history.ReconcileStaleTransfers(); err != nil {
 			log.Printf("warning: could not reconcile stale transfer records: %v", err)
 		}
-		if err := history.ReconcileStaleTasks(); err != nil {
-			log.Printf("warning: could not reconcile stale task records: %v", err)
+		if err := history.ReconcileStaleJobs(); err != nil {
+			log.Printf("warning: could not reconcile stale job records: %v", err)
 		}
 	}
 
@@ -213,7 +213,7 @@ func (a *Node) Start(ctx context.Context) error {
 		}(p)
 	}
 
-	a.startTaskChecks(ctx)
+	a.startJobChecks(ctx)
 
 	log.Println("starting EdgeGrid services")
 	<-ctx.Done()

@@ -7,14 +7,14 @@ import (
 	"path/filepath"
 )
 
-// what `edgegrid task send --dir ...` was asked to send
+// what `edgegrid job send --dir ...` was asked to send
 type jobArgs struct {
 	dir  string   // the job folder on this machine
 	kind string   // the job's name in history and logs
 	run  []string // the command the other node runs, everything after --
 }
 
-// reads the arguments after `task send` for a job
+// reads the arguments after `job send` for a job
 //
 //	--dir ./mnist-job -- python train.py --epochs 3        → dir ./mnist-job, kind mnist-job, run [python train.py --epochs 3]
 //	--dir ./mnist-job --kind train-mnist -- python train.py → kind train-mnist
@@ -22,7 +22,7 @@ type jobArgs struct {
 //	--dir ./mnist-job --                                    → "nothing to run after --"
 //	--kind x -- python train.py                             → "--dir is required"
 func parseJobArgs(args []string) (jobArgs, error) {
-	fs := flag.NewFlagSet("task send", flag.ContinueOnError)
+	fs := flag.NewFlagSet("job send", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "the job folder to send")
 	kind := fs.String("kind", "", "the job's name in history, the folder name if left out")

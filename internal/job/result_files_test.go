@@ -1,4 +1,4 @@
-package task
+package job
 
 import (
 	"os"
@@ -42,7 +42,7 @@ var fiveFiles = map[string]string{
 	"confusion.png": "png bytes",
 }
 
-// runs ServeResult for a done task with files on one end of a pipe, and returns the asker's end
+// runs ServeResult for a done job with files on one end of a pipe, and returns the asker's end
 func serveDone(t *testing.T, dir string, files []ResultFile) (client interface {
 	Read([]byte) (int, error)
 	Write([]byte) (int, error)
@@ -130,7 +130,7 @@ func TestServeRefusesANameThatIsNotListed(t *testing.T) {
 	AskResult(client, uuid.NewString())
 	// a hand-made want, since FetchResultFiles won't send this
 	writeResultFrame(client, FileRequest{Want: []string{"../../tsnet/tailscaled.state"}})
-	if err := <-errc; err == nil || !strings.Contains(err.Error(), "not one of this task's files") {
+	if err := <-errc; err == nil || !strings.Contains(err.Error(), "not one of this job's files") {
 		t.Errorf("serve = %v, want a refusal", err)
 	}
 }
@@ -198,11 +198,11 @@ func TestCheckWant(t *testing.T) {
 	}
 }
 
-// a want with no ask before it is read as the ask: no task ID, so lost and no files
+// a want with no ask before it is read as the ask: no job ID, so lost and no files
 func TestWantAsTheFirstMessageGetsNoFiles(t *testing.T) {
 	client, server := pipe(t)
 	go ServeResult(server, func(string) (ResultResponse, string) {
-		t.Error("lookup called for a message with no task ID")
+		t.Error("lookup called for a message with no job ID")
 		return ResultResponse{}, ""
 	}, nil)
 

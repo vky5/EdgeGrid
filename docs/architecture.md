@@ -43,7 +43,7 @@ internal/discovery/      membership snapshot, listener, hello exchange over the 
 internal/sysstat/        CPU/memory load, one build-tagged file per OS
 internal/blob/           chunked, hashed transfer of large opaque payloads
 internal/tui/            welcome screen, boot progress, dashboard (bubbletea)
-internal/task/           job offer, file list and result wire format
+internal/job/            job offer, file list and result wire format
 internal/executor/       runs a job's command as a plain process
 ```
 
