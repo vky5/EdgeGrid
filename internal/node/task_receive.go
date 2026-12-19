@@ -21,7 +21,7 @@ import (
 //	kind "resnet", not in tasks.json                "this node cannot run task kind \"resnet\""
 //	a job, not allowed in acl-jobs                  "this node is not accepting jobs from you"
 //	a job too big for this disk                     "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
-//	a job, allowed                                  "this node can't take jobs yet"; receiving and running them isn't built
+//	a job, all fine                                 yes, then this node asks for its files, see takeJob
 //	no database open                                "this node can't record results"
 //	another task still running                      "this node is already running a task"
 //	kind "hello", all fine                          yes; a "received" row is saved as running, then the run starts
@@ -56,16 +56,14 @@ func (a *Node) receiveTask(
 			if err := a.checkJobSpace(label, t.Files); err != nil {
 				return err
 			}
-			// until this node can receive a job's files and run its command, so a job is never run as a tasks.json entry
-			log.Printf("task: refused job %q from %s: jobs aren't supported yet", t.Kind, label)
-			return errors.New("this node can't take jobs yet")
-		}
-		if err := a.checkTaskAccept(stableID, label); err != nil {
-			return err
-		}
-		if !a.executor.Supports(t.Kind) {
-			log.Printf("task: refused %s: kind %q not runnable here", label, t.Kind)
-			return fmt.Errorf("this node cannot run task kind %q", t.Kind)
+		} else {
+			if err := a.checkTaskAccept(stableID, label); err != nil {
+				return err
+			}
+			if !a.executor.Supports(t.Kind) {
+				log.Printf("task: refused %s: kind %q not runnable here", label, t.Kind)
+				return fmt.Errorf("this node cannot run task kind %q", t.Kind)
+			}
 		}
 		// with nowhere to save the result, the sender could never learn how it went, so refuse
 		if a.history == nil {
@@ -97,6 +95,12 @@ func (a *Node) receiveTask(
 		return err
 	}
 	a.pruneOldResults()
+
+	// a job's files come on this same connection, so this waits for them instead of running in the background
+	if t.IsJob() {
+		a.takeJob(conn, t, label)
+		return nil
+	}
 
 	a.runs.Go(func() {
 		defer a.taskSlot.Release()

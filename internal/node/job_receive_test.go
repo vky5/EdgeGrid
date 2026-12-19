@@ -1,11 +1,14 @@
 package node
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/edgegrid/edgegrid/internal/blob"
+	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/task"
 )
 
@@ -64,5 +67,185 @@ func TestJobSpaceIsCheckedOnlyForAllowedPeers(t *testing.T) {
 	err = offerJob(t, n, "friend", "train")
 	if err == nil || !strings.Contains(err.Error(), "not enough free space") {
 		t.Fatalf("friend: err = %v, want the space refusal", err)
+	}
+}
+
+// a job folder on the sender, listed the way task send --dir lists it
+func senderJob(t *testing.T, kind string, files map[string]string) (*task.Task, string) {
+	t.Helper()
+	dir := t.TempDir()
+	for p, body := range files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := task.ListJobFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := task.New(kind, task.Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk.Run = []string{"python", "train.py"}
+	tk.Files = list
+	return tk, dir
+}
+
+// the sender's side after the yes: reads want and sends each file from dir
+// stopAfter > 0 hangs up after that many files
+func sendJobFiles(t *testing.T, conn net.Conn, tk *task.Task, dir string, stopAfter int) {
+	t.Helper()
+	want, err := task.ReadJobWant(conn, tk.Files)
+	if err != nil {
+		t.Errorf("read want: %v", err)
+		return
+	}
+	for i, p := range want {
+		if stopAfter > 0 && i == stopAfter {
+			return
+		}
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		m, err := blob.BuildManifest(full, "application/octet-stream", 0)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := blob.Send(conn, full, m, nil); err != nil {
+			return // the receiver refused or hung up; the test checks what it recorded
+		}
+	}
+}
+
+// offers a job through the real handlePeer path, then sends its files the way the sender will
+func sendJob(t *testing.T, n *Node, stableID string, tk *task.Task, dir string, stopAfter int) error {
+	t.Helper()
+	sender, receiver := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.handlePeer(peerWho(stableID), taskHello(), receiver)
+	}()
+	err := task.Offer(sender, tk)
+	if err == nil {
+		sendJobFiles(t, sender, tk, dir, stopAfter)
+	}
+	sender.Close()
+	<-done
+	return err
+}
+
+func TestReceiveJobFilesSavesEachFileUnderItsPath(t *testing.T) {
+	n := nodeWithDir(t)
+	tk, src := senderJob(t, "train-mnist", map[string]string{
+		"train.py":                         "print('hi')\n",
+		"data/MNIST/raw/train-labels":      "labels",
+		"data/MNIST/raw/train-labels.part": "not the temp file of the one above",
+	})
+	dest, err := jobDirFor(n.cfg.DataDir, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sender, receiver := net.Pipe()
+	defer sender.Close()
+	errc := make(chan error, 1)
+	go func() { errc <- n.receiveJobFiles(receiver, tk, dest) }()
+	sendJobFiles(t, sender, tk, src, 0)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range tk.Files {
+		got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(f.Path)))
+		want, _ := os.ReadFile(filepath.Join(src, filepath.FromSlash(f.Path)))
+		if err != nil || string(got) != string(want) {
+			t.Errorf("%s = %q, %v; want %q", f.Path, got, err, want)
+		}
+	}
+	// nothing but the job's own files, no temp files left
+	var found []string
+	filepath.WalkDir(dest, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(dest, p)
+			found = append(found, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if got := strings.Join(found, " "); got != "data/MNIST/raw/train-labels data/MNIST/raw/train-labels.part train.py" {
+		t.Errorf("files in the job folder = %q", got)
+	}
+}
+
+func jobRow(t *testing.T, n *Node, id string) db.TaskRecord {
+	t.Helper()
+	rec, err := n.history.Task(db.RoleReceived, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// checks the slot is free and the job's folder is gone
+func assertJobCleanedUp(t *testing.T, n *Node, id string) {
+	t.Helper()
+	if !n.taskSlot.TryClaim() {
+		t.Error("the slot is still claimed")
+	} else {
+		n.taskSlot.Release()
+	}
+	dir, _ := jobDirFor(n.cfg.DataDir, id)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("job folder still there: %v", err)
+	}
+}
+
+// a job named like a tasks.json entry must never run that entry
+func TestAllowedJobGetsItsFilesAndIsNotRunAsATasksJSONEntry(t *testing.T) {
+	n, marker := nodeForTasks(t)
+	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+	tk, src := senderJob(t, "write", map[string]string{"train.py": "print('hi')\n"}) // "write" is a tasks.json kind in nodeForTasks
+
+	if err := sendJob(t, n, "friend", tk, src, 0); err != nil {
+		t.Fatalf("an allowed job was refused: %v", err)
+	}
+	rec := jobRow(t, n, tk.ID)
+	if rec.Status != db.TaskFailed || rec.Error != "running jobs isn't built yet" || rec.Kind != "write" {
+		t.Errorf("row = %s %q kind %q", rec.Status, rec.Error, rec.Kind)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the tasks.json entry ran for a job")
+	}
+	assertJobCleanedUp(t, n, tk.ID)
+}
+
+func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
+	cases := []struct {
+		name   string
+		tamper func(src string)
+		stop   int
+	}{
+		{"a file changed after it was listed", func(src string) {
+			os.WriteFile(filepath.Join(src, "train.py"), []byte("print('changed')\n"), 0o600)
+		}, 0},
+		{"the sender hangs up after one file", func(string) {}, 1},
+	}
+	for _, c := range cases {
+		n, _ := nodeForTasks(t)
+		mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+		tk, src := senderJob(t, "train-mnist", map[string]string{"data/x.bin": "data", "train.py": "print('hi')\n"})
+		c.tamper(src)
+
+		if err := sendJob(t, n, "friend", tk, src, c.stop); err != nil {
+			t.Fatalf("%s: offer refused: %v", c.name, err)
+		}
+		if rec := jobRow(t, n, tk.ID); rec.Status != db.TaskFailed || rec.Error != "job files didn't arrive" {
+			t.Errorf("%s: row = %s %q", c.name, rec.Status, rec.Error)
+		}
+		assertJobCleanedUp(t, n, tk.ID)
 	}
 }

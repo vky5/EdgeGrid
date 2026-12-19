@@ -4,11 +4,19 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"time"
 
+	"github.com/edgegrid/edgegrid/internal/blob"
+	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/task"
 )
+
+// how long a job's files may take to arrive in all, the same 30 minutes as any sent file
+const jobFilesTimeout = blobSendTimeout
 
 // refuses a job whose files are too big in total, or won't fit on this node's disk with 256 MB to spare
 // the cap is the same max_blob_bytes as for a single sent file, 10 GB unless set
@@ -39,4 +47,91 @@ func (a *Node) checkJobSpace(label string, files []task.JobFile) error {
 		return err
 	}
 	return nil
+}
+
+// where a job's files land and its command will run, as a full path
+// the task ID is already checked to be a UUID, so it is safe as a folder name
+//
+//	dataDir "./data2", task a7d40e19-…  → "/home/bravo/edgegrid/data2/runs/a7d40e19-…"
+func jobDirFor(dataDir, taskID string) (string, error) {
+	return filepath.Abs(filepath.Join(dataDir, taskRunsDir, taskID))
+}
+
+// asks for all of a job's files right after the yes, and saves each one under runs/<task-id>/
+// each file must match the offer's size and sha256; it is written under a hidden name and renamed once checked,
+// and a job path can never be hidden, so that name can't clash with another file of the job
+//
+//	offer [train.py data/MNIST/raw/train-images-idx3-ubyte]
+//	    → runs/a7d40e19-…/train.py, runs/a7d40e19-…/data/MNIST/raw/train-images-idx3-ubyte
+//	sender sends a train.py whose size or hash differs from its offer → refused before any chunk, error
+//	connection drops halfway                                         → error; the caller deletes the folder
+//	nothing moves for 60s, or 30 minutes pass in all                 → error, the same way
+func (a *Node) receiveJobFiles(conn net.Conn, t *task.Task, dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("job folder: %w", err)
+	}
+
+	// nothing is kept from earlier attempts yet, so every file is wanted
+	want := make([]string, len(t.Files))
+	byPath := make(map[string]task.JobFile, len(t.Files))
+	for i, f := range t.Files {
+		want[i] = f.Path
+		byPath[f.Path] = f
+	}
+
+	began := time.Now()
+	refreshDeadline(conn, began, idleTimeout, jobFilesTimeout)
+	defer conn.SetDeadline(time.Time{}) //nolint:errcheck // best-effort clear
+	if err := task.WriteJobWant(conn, want); err != nil {
+		return err
+	}
+	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, jobFilesTimeout) }
+
+	for _, p := range want {
+		listed := byPath[p]
+		final := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+			return fmt.Errorf("folder for %s: %w", p, err)
+		}
+		part := filepath.Join(filepath.Dir(final), "."+filepath.Base(final)+".part")
+		accept := func(m *blob.Manifest) (string, error) {
+			if m.Name != path.Base(p) || m.Size != listed.Size || m.SHA256 != listed.SHA256 {
+				return "", fmt.Errorf("%s doesn't match the offer (got %d bytes %.12s…, offered %d bytes %.12s…)",
+					p, m.Size, m.SHA256, listed.Size, listed.SHA256)
+			}
+			return part, nil
+		}
+		if _, err := blob.Receive(conn, accept, progress); err != nil {
+			os.Remove(part)
+			return fmt.Errorf("receive %s: %w", p, err)
+		}
+		if err := os.Rename(part, final); err != nil {
+			os.Remove(part)
+			return fmt.Errorf("save %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// takes a job's files after the yes; the run itself isn't built yet, so the job then ends as failed
+// whatever happens, the slot is freed and the job's folder deleted
+//
+//	all files arrive          → failed, "running jobs isn't built yet"
+//	a file is wrong or late   → failed, "job files didn't arrive", the reason in this node's log
+func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
+	defer a.taskSlot.Release()
+
+	dir, err := jobDirFor(a.cfg.DataDir, t.ID)
+	if err == nil {
+		defer os.RemoveAll(dir)
+		err = a.receiveJobFiles(conn, t, dir)
+	}
+	if err != nil {
+		// the reason can name this node's folders, so it goes to the log, not to the sender
+		log.Printf("task: job %q (%s) from %s: files didn't arrive: %v", t.ID, t.Kind, label, err)
+		a.finishTask(t, db.TaskFailed, nil, "job files didn't arrive", nil)
+		return
+	}
+	log.Printf("task: job %q (%s) from %s: %d file(s) arrived", t.ID, t.Kind, label, len(t.Files))
+	a.finishTask(t, db.TaskFailed, nil, "running jobs isn't built yet", nil)
 }
