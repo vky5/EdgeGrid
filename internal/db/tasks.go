@@ -92,10 +92,10 @@ var ErrTaskNotFound = errors.New("db: task not found")
 //	}
 //	// other states of a row
 //	Status: "running", FinishedAt: zero                                // still going, or the sender hasn't asked yet
-//	Status: "failed",  Error: "bare: [sh -c echo boom >&2; exit 3]: exit status 3 (stderr: \"boom\\n\")"
+//	Status: "failed",  Error: "[sh -c echo boom >&2; exit 3]: exit status 3 (stderr: \"boom\\n\")"
 //	Status: "failed",  Error: "verdict not delivered"                  // accepted, but the sender hung up before hearing yes
 //	Status: "lost",    Error: "node restarted"                         // was running when this node restarted
-//	Status: "lost",    Error: "bare: [sleep 30]: signal: killed (stderr: \"\")"   // node shut down mid-run
+//	Status: "lost",    Error: "[sleep 30]: signal: killed (stderr: \"\")"   // node shut down mid-run
 type TaskRecord struct {
 	TaskID       string
 	Role         Role

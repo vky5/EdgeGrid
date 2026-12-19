@@ -10,13 +10,13 @@ import (
 )
 
 // runs command once in a fresh folder, the way a job runs
-func run(t *testing.T, ctx context.Context, input []byte, outDir string, command ...string) ([]byte, error) {
+func run(t *testing.T, ctx context.Context, outDir string, command ...string) ([]byte, error) {
 	t.Helper()
-	return New(Bare{}).RunJob(ctx, t.TempDir(), command, input, outDir)
+	return Run(ctx, t.TempDir(), command, outDir)
 }
 
 func TestRunReturnsStdout(t *testing.T) {
-	out, err := run(t, context.Background(), nil, "", "echo", "hello world")
+	out, err := run(t, context.Background(), "", "echo", "hello world")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,18 +25,8 @@ func TestRunReturnsStdout(t *testing.T) {
 	}
 }
 
-func TestRunFeedsInputOnStdin(t *testing.T) {
-	out, err := run(t, context.Background(), []byte(`{"x":1}`), "", "cat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out) != `{"x":1}` {
-		t.Errorf("out = %q, want the input back", out)
-	}
-}
-
 func TestRunReportsAFailingProcessWithItsStderr(t *testing.T) {
-	_, err := run(t, context.Background(), nil, "", "sh", "-c", "echo boom >&2; exit 3")
+	_, err := run(t, context.Background(), "", "sh", "-c", "echo boom >&2; exit 3")
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want a failure that includes stderr", err)
 	}
@@ -47,7 +37,7 @@ func TestRunIsKilledWhenTheContextIsCancelled(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := run(t, ctx, nil, "", "sleep", "30")
+	_, err := run(t, ctx, "", "sleep", "30")
 	if err == nil {
 		t.Fatal("a cancelled run reported success")
 	}
@@ -59,7 +49,7 @@ func TestRunIsKilledWhenTheContextIsCancelled(t *testing.T) {
 func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
 	// 2 MB of zeros, then a last line: the zeros at the start are dropped, the last line survives
 
-	out, err := run(t, context.Background(), nil, "", "sh", "-c", "head -c 2000000 /dev/zero; echo test accuracy 0.9871")
+	out, err := run(t, context.Background(), "", "sh", "-c", "head -c 2000000 /dev/zero; echo test accuracy 0.9871")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +61,7 @@ func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
 func TestFailedRunShowsTheEndOfItsErrors(t *testing.T) {
 	// 10 KB of noise on stderr, then the line that says what broke
 
-	_, err := run(t, context.Background(), nil, "", "sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; echo 'ValueError: bad shape' >&2; exit 1")
+	_, err := run(t, context.Background(), "", "sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; echo 'ValueError: bad shape' >&2; exit 1")
 	if err == nil || !strings.Contains(err.Error(), "ValueError: bad shape") {
 		t.Errorf("err = %.200v…, want the last line of stderr in it", err)
 	}
@@ -105,7 +95,7 @@ func TestRunTellsTheProgramWhereToSaveFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := run(t, context.Background(), nil, outDir, "sh", "-c", `echo trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; echo done`)
+	out, err := run(t, context.Background(), outDir, "sh", "-c", `echo trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; echo done`)
 	if err != nil || string(out) != "done\n" {
 		t.Fatalf("out %q, err %v", out, err)
 	}
@@ -117,23 +107,22 @@ func TestRunTellsTheProgramWhereToSaveFiles(t *testing.T) {
 
 func TestRunWithoutOutDirSetsNoVariable(t *testing.T) {
 	t.Setenv(OutputDirEnv, "") // the node's own environment shouldn't leak a value into the test
-	out, err := run(t, context.Background(), nil, "", "sh", "-c", `echo "[$EDGEGRID_OUTPUT_DIR]"`)
+	out, err := run(t, context.Background(), "", "sh", "-c", `echo "[$EDGEGRID_OUTPUT_DIR]"`)
 	if err != nil || string(out) != "[]\n" {
 		t.Errorf("out %q, err %v", out, err)
 	}
 }
 
-func TestRunJobRunsInItsFolderWithTheOutputDir(t *testing.T) {
-	e := New(Bare{})
+func TestRunRunsInItsFolderWithTheOutputDir(t *testing.T) {
 	dir, outDir := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"; cat`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := e.RunJob(t.Context(), dir, []string{"sh", "job.sh"}, []byte("in"), outDir)
+	out, err := Run(t.Context(), dir, []string{"sh", "job.sh"}, outDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := dir + "\n" + outDir + "\nin"; string(out) != want {
+	if want := dir + "\n" + outDir + "\n"; string(out) != want {
 		t.Errorf("out = %q, want %q", out, want)
 	}
 	if _, err := os.Stat(dir); err != nil {
@@ -141,8 +130,8 @@ func TestRunJobRunsInItsFolderWithTheOutputDir(t *testing.T) {
 	}
 }
 
-func TestRunJobWithoutAPlainRuntime(t *testing.T) {
-	if _, err := New().RunJob(t.Context(), t.TempDir(), []string{"true"}, nil, ""); err == nil {
-		t.Error("ran a job with no runtime")
+func TestRunWithoutACommand(t *testing.T) {
+	if _, err := Run(t.Context(), t.TempDir(), nil, ""); err == nil {
+		t.Error("ran an empty command")
 	}
 }

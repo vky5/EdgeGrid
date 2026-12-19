@@ -13,7 +13,6 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/executor"
 	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 )
@@ -55,7 +54,6 @@ type Node struct {
 	// the two ways that can happen are written out on fetchResultFiles
 	fetching sync.Map
 
-	executor *executor.Executor
 	runCtx   context.Context // cancelled by Close, which kills any running task
 	stopRuns context.CancelFunc
 	runs     sync.WaitGroup // Close waits on this so no task outlives the node
@@ -173,7 +171,6 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 		tailscaleIP: ip4.String(),
 		nodeID:      ident.NodeID,
 		history:     history,
-		executor:    executor.New(executor.Bare{}),
 		runCtx:      runCtx,
 		stopRuns:    stopRuns,
 	}, nil

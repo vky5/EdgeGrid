@@ -15,17 +15,15 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/executor"
 	"github.com/edgegrid/edgegrid/internal/task"
 )
 
-// a test node with what New sets up for jobs: an executor, a database and a run context
+// a test node with what New sets up for jobs: a database and a run context
 // marker is the file the "write" script writes "ran" to, so a test can prove a run happened
 func nodeForTasks(t *testing.T) (n *Node, marker string) {
 	t.Helper()
 	n = nodeWithDir(t)
 	marker = filepath.Join(n.cfg.DataDir, "marker")
-	n.executor = executor.New(executor.Bare{})
 	store, err := db.Open(filepath.Join(n.cfg.DataDir, historyFile))
 	if err != nil {
 		t.Fatal(err)

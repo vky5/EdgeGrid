@@ -296,7 +296,7 @@ func runJobSend(args []string) {
 //
 //	$ edgegrid task send --dir ./job -- sh fail.sh               // exits 1
 //	…
-//	bravo: task failed: bare: [sh fail.sh]: exit status 3 (stderr: "boom\n")
+//	bravo: task failed: [sh fail.sh]: exit status 3 (stderr: "boom\n")
 //
 //	$ edgegrid task send --dir ./job -- python3 train.py         // bravo hasn't allowed us, exits 1
 //	dispatch failed: bravo: peer refused the transfer: this node is not accepting jobs from you

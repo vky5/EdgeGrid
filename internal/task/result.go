@@ -65,7 +65,7 @@ type ResultRequest struct {
 //	{"status":"done","output":"ZXBvY2ggMTAgbG9zcyAwLjAyMQo=", // train printed "epoch 10 loss 0.021\n" and left two files
 //	 "files":[{"name":"model.pt","size":10485760,"sha256":"9f2c41…"},
 //	          {"name":"metrics.json","size":812,"sha256":"a1b05d…"}]}
-//	{"status":"failed","error":"bare: [sh -c echo boom \u003e\u00262; exit 3]: exit status 3 (stderr: \"boom\\n\")"}
+//	{"status":"failed","error":"[sh -c echo boom \u003e\u00262; exit 3]: exit status 3 (stderr: \"boom\\n\")"}
 //	                                                          kind fail exited 3; Go's JSON escapes > and & as \u003e \u0026
 //	{"status":"lost","error":"node restarted"}                // bravo restarted mid-run
 //	{"status":"lost","error":"no record of this task"}        // pruned after a week, never existed, or someone else's
@@ -81,8 +81,8 @@ type ResultResponse struct {
 //	Status: "done", Output: "hello world\n"          → nil
 //	Status: "running"                               → "task is still running"
 //	Status: "failed", Error: ""                     → "task failed"
-//	Status: "failed", Error: "bare: [sh -c echo boom >&2; exit 3]: exit status 3 (stderr: \"boom\\n\")"
-//	                                                → "task failed: bare: [sh -c echo boom >&2; exit 3]: …"
+//	Status: "failed", Error: "[sh -c echo boom >&2; exit 3]: exit status 3 (stderr: \"boom\\n\")"
+//	                                                → "task failed: [sh -c echo boom >&2; exit 3]: …"
 //	Status: "lost", Error: "no record of this task" → "task lost: no record of this task"
 func (r ResultResponse) Err() error {
 	switch r.Status {

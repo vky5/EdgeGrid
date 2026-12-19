@@ -8,6 +8,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
+	"github.com/edgegrid/edgegrid/internal/executor"
 	"github.com/edgegrid/edgegrid/internal/task"
 	"tailscale.com/client/tailscale/apitype"
 )
@@ -25,8 +26,8 @@ import (
 //
 //	how the run then ends up in the row
 //	python train.py prints "epoch 1 loss 0.21"        done, output "epoch 1 loss 0.21\n"
-//	sh train.sh exits 3                               failed, "bare: [sh train.sh]: exit status 3 (stderr: \"boom\\n\")"
-//	still running when the node shuts down            lost, "bare: [sleep 30]: signal: killed (stderr: \"\")"
+//	sh train.sh exits 3                               failed, "[sh train.sh]: exit status 3 (stderr: \"boom\\n\")"
+//	still running when the node shuts down            lost, "[sleep 30]: signal: killed (stderr: \"\")"
 //	sender hangs up before hearing yes                failed, "verdict not delivered", and nothing runs
 func (a *Node) receiveTask(
 	who *apitype.WhoIsResponse,
@@ -108,7 +109,7 @@ func (a *Node) runTask(t *task.Task, label string) {
 	var out []byte
 	var dir string
 	if dir, err = jobDirFor(a.cfg.DataDir, t.ID); err == nil {
-		out, err = a.executor.RunJob(a.runCtx, dir, t.Run, nil, outDir)
+		out, err = executor.Run(a.runCtx, dir, t.Run, outDir)
 	}
 	if err != nil {
 		os.RemoveAll(outDir)
