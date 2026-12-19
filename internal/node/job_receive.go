@@ -15,6 +15,9 @@ import (
 	"github.com/edgegrid/edgegrid/internal/task"
 )
 
+// the folder holding each job's files while it runs, inside the data folder, e.g. runs/<task-id>
+const taskRunsDir = "runs"
+
 // how long a job's files may take to arrive in all, the same 30 minutes as any sent file
 const jobFilesTimeout = blobSendTimeout
 

@@ -7,7 +7,7 @@ import (
 )
 
 // the folder that says which peers may send this node jobs, laid out like acl, e.g. <DataDir>/acl-jobs/<StableID>
-// kept apart from acl-tasks: a task picks from this node's tasks.json, a job runs the sender's own code
+// kept apart from the file ACL: a job runs the sender's own code here
 const jobACLDir = "acl-jobs"
 
 // the rule for peers with no file: "allow", or anything else, which means deny
@@ -22,7 +22,7 @@ var jobACL = aclKind{
 // refuses a job from a peer the job ACL doesn't allow, with "this node is not accepting jobs from you"
 //
 //	acl-jobs/nK7xQ2CNTRL says allow=true                         → nil
-//	acl-tasks/nK7xQ2CNTRL says allow=true, acl-jobs has no file  → refused; running tasks.json entries isn't running any code
+//	acl/nK7xQ2CNTRL says allow=true, acl-jobs has no file        → refused; file trust doesn't count
 //	no file, acl-jobs.default says "allow"                       → nil
 //	no file, acl-jobs.default missing                            → refused
 //	acl-jobs/nK7xQ2CNTRL can't be read                           → refused

@@ -16,7 +16,6 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/discovery"
-	"github.com/edgegrid/edgegrid/internal/task"
 	"github.com/edgegrid/edgegrid/internal/tui/style"
 )
 
@@ -35,8 +34,6 @@ const (
 	peersBuilding
 	peersReady
 	peersSending
-	peersPickKind
-	peersDispatching
 )
 
 // sends a file to a peer, e.g. node.Node.SendBlob; declared here so the TUI doesn't import node
@@ -48,15 +45,6 @@ type SendFunc func(ctx context.Context, peer discovery.Peer, path string, m *blo
 type TrustFuncs struct {
 	List func() map[string]bool // StableID -> allowed; peers with no entry are absent
 	Set  func(stableID, hostname string, allow bool) error
-}
-
-// lets the Peers tab allow peers to send tasks, send one and wait for its result
-// same keys as TrustFuncs but a separate list; without Await the tab stops at yes or no
-type TaskFuncs struct {
-	ListTrust func() map[string]bool
-	SetTrust  func(stableID, hostname string, allow bool) error
-	Dispatch  func(ctx context.Context, peer discovery.Peer, kind string) (taskID string, err error)
-	Await     func(ctx context.Context, peer discovery.Peer, taskID string) (task.ResultResponse, error)
 }
 
 // one transfer happening now, either way; a copy of node.Transfer
@@ -86,12 +74,6 @@ const transferPollInterval = 300 * time.Millisecond
 // the Peers tab: every EdgeGrid node Tailscale knows about
 // online means Tailscale sees it, not that this node has talked to it
 //
-//	sending task hello to bravo: x on bravo, type hello, enter
-//	mode: peersPickKind     target: bravo  kind: ""       taskID: ""
-//	mode: peersDispatching  target: bravo  kind: "hello"  taskID: ""             // waiting for yes or no
-//	mode: peersDispatching  target: bravo  kind: "hello"  taskID: "3f2b8c1e-…"   // bravo said yes, asking for the result
-//	mode: peersBrowsing     sendNote: "bravo finished \"hello\": hello world"    // flow over, back to the list
-//
 //	sending a file: s on bravo, drop report.pdf, enter, enter
 //	mode: peersPickFile → peersBuilding (hashing) → peersReady (manifest shown) → peersSending
 //	mode: peersBrowsing     sendNote: "sent 10.0 MiB to bravo"
@@ -109,15 +91,10 @@ type peersModel struct {
 	input     textinput.Model
 	path      string
 	manifest  *blob.Manifest
-	flowErr   error // e.g. bravo: peer refused the transfer: this node cannot run task kind "resnet"
+	flowErr   error // e.g. bravo: peer refused the transfer: this node is not accepting files from you
 	send      SendFunc
 	trust     TrustFuncs
 	trusted   map[string]bool
-	tasks     TaskFuncs
-	taskTrust map[string]bool
-	kind      string             // the task kind typed in, e.g. hello
-	taskID    string             // set once the peer accepted; the result wait is on
-	stopTask  context.CancelFunc // ends the dispatch or result wait, never the task
 	transfers TransfersFunc
 	active    []Transfer
 	sendNote  string // the line under the list, e.g. "sent 1.5 GiB to alpha5-297b"
@@ -150,43 +127,6 @@ type blobSentMsg struct {
 	err  error
 }
 
-// the peer's yes or no on a task; asked in the background since it can take seconds
-type taskDispatchedMsg struct {
-	peer   discovery.Peer
-	kind   string
-	taskID string
-	err    error
-}
-
-func dispatchTaskCmd(ctx context.Context, dispatch func(context.Context, discovery.Peer, string) (string, error), peer discovery.Peer, kind string) tea.Cmd {
-	return func() tea.Msg {
-		id, err := dispatch(ctx, peer, kind)
-		return taskDispatchedMsg{peer: peer, kind: kind, taskID: id, err: err}
-	}
-}
-
-// how an accepted task ended, or why the wait stopped
-// what the tab shows for each, with bravo running kind hello
-//
-//	resp done, Output "hello world\n"        → note  "bravo finished \"hello\": hello world"
-//	resp done, no output                    → note  "bravo finished \"hello\": (no output)"
-//	resp failed, "bare: [sh -c …]: exit status 3 …"
-//	                                        → error "bravo: task failed: bare: [sh -c …]: exit status 3 …"
-//	resp lost, "node restarted"             → error "bravo: task lost: node restarted"
-//	err ErrAwaitTimeout                      → error "bravo: gave up waiting for the task result — the task may still be running there"
-type taskResultMsg struct {
-	taskID string
-	resp   task.ResultResponse
-	err    error
-}
-
-func awaitResultCmd(ctx context.Context, await func(context.Context, discovery.Peer, string) (task.ResultResponse, error), peer discovery.Peer, taskID string) tea.Cmd {
-	return func() tea.Msg {
-		resp, err := await(ctx, peer, taskID)
-		return taskResultMsg{taskID: taskID, resp: resp, err: err}
-	}
-}
-
 type transferTickMsg struct{}
 
 func transferTickCmd() tea.Cmd {
@@ -215,9 +155,6 @@ func (m peersModel) refresh() peersModel {
 	if m.trust.List != nil {
 		m.trusted = m.trust.List()
 	}
-	if m.tasks.ListTrust != nil {
-		m.taskTrust = m.tasks.ListTrust()
-	}
 	if m.lc == nil {
 		return m
 	}
@@ -230,9 +167,9 @@ func (m peersModel) refresh() peersModel {
 
 func (m peersModel) Init() tea.Cmd { return tea.Batch(peersRefreshCmd(), transferTickCmd()) }
 
-// whether keys go to a text field (file path or task kind) instead of the shortcuts
+// whether keys go to the file path field instead of the shortcuts
 func (m peersModel) capturesTextInput() bool {
-	return m.mode == peersPickFile || m.mode == peersPickKind
+	return m.mode == peersPickFile
 }
 
 // the footer help for the step that's showing
@@ -246,12 +183,8 @@ func (m peersModel) helpText() string {
 		return "enter send   esc cancel"
 	case peersSending:
 		return "sending…"
-	case peersPickKind:
-		return "enter offer the task   esc cancel"
-	case peersDispatching:
-		return "waiting for their answer…   esc stop waiting"
 	default:
-		return "↑/↓ select   s send file   x send task   a allow files   t allow tasks   Tab tabs   q quit"
+		return "↑/↓ select   s send file   a allow files   Tab tabs   q quit"
 	}
 }
 
@@ -277,44 +210,6 @@ func (m peersModel) Update(msg tea.Msg) (peersModel, tea.Cmd) {
 		}
 		m.flowErr = nil
 		m.sendNote = fmt.Sprintf("sent %s to %s", humanBytes(msg.size), peerLabel(msg.peer))
-		return m, nil
-
-	case taskDispatchedMsg:
-		// esc while waiting already left the flow; a late answer is dropped.
-		if m.mode != peersDispatching || msg.peer.ID != m.target.ID {
-			return m, nil
-		}
-		if msg.err != nil {
-			m = m.cancelFlow()
-			m.flowErr = msg.err
-			m.sendNote = ""
-			return m, nil
-		}
-		if m.tasks.Await == nil {
-			m = m.cancelFlow()
-			m.sendNote = fmt.Sprintf("%s accepted %q — it runs there; output is in their log", peerLabel(msg.peer), msg.kind)
-			return m, nil
-		}
-		m.taskID = msg.taskID
-		var ctx context.Context
-		m, ctx = m.startWait()
-		return m, awaitResultCmd(ctx, m.tasks.Await, msg.peer, msg.taskID)
-
-	case taskResultMsg:
-		// esc already left the wait; a late result is dropped.
-		if m.mode != peersDispatching || msg.taskID != m.taskID {
-			return m, nil
-		}
-		label, kind := peerLabel(m.target), m.kind
-		m = m.cancelFlow()
-		switch {
-		case msg.err != nil:
-			m.flowErr = fmt.Errorf("%s: %w — the task may still be running there", label, msg.err)
-		case msg.resp.Err() != nil:
-			m.flowErr = fmt.Errorf("%s: %w", label, msg.resp.Err())
-		default:
-			m.sendNote = fmt.Sprintf("%s finished %q: %s", label, kind, outputPreview(msg.resp.Output))
-		}
 		return m, nil
 
 	case manifestBuiltMsg:
@@ -345,13 +240,6 @@ func (m peersModel) Update(msg tea.Msg) (peersModel, tea.Cmd) {
 			return m, nil
 		case peersReady:
 			return m.updateReady(msg)
-		case peersPickKind:
-			return m.updatePickKind(msg)
-		case peersDispatching:
-			if msg.Type == tea.KeyEsc {
-				return m.cancelFlow(), nil
-			}
-			return m, nil
 		default:
 			return m.updateBrowsing(msg)
 		}
@@ -393,49 +281,6 @@ func (m peersModel) updateBrowsing(key tea.KeyMsg) (peersModel, tea.Cmd) {
 		} else {
 			m.sendNote = peerLabel(p) + " is blocked from sending you files"
 		}
-	case "t":
-		if len(m.peers) == 0 || m.cursor >= len(m.peers) {
-			return m, nil
-		}
-		if m.tasks.SetTrust == nil {
-			m.flowErr = fmt.Errorf("task trust isn't wired up")
-			return m, nil
-		}
-		p := m.peers[m.cursor]
-		allow := !m.taskTrust[p.ID]
-		if err := m.tasks.SetTrust(p.ID, peerLabel(p), allow); err != nil {
-			m.flowErr = err
-			return m, nil
-		}
-		m.flowErr = nil
-		if m.tasks.ListTrust != nil {
-			m.taskTrust = m.tasks.ListTrust()
-		}
-		if allow {
-			m.sendNote = peerLabel(p) + " may now run tasks on this node"
-		} else {
-			m.sendNote = peerLabel(p) + " is blocked from running tasks on this node"
-		}
-	case "x":
-		if len(m.peers) == 0 || m.cursor >= len(m.peers) {
-			return m, nil
-		}
-		p := m.peers[m.cursor]
-		if !p.Online {
-			m.flowErr = fmt.Errorf("%s is offline", peerLabel(p))
-			return m, nil
-		}
-		if m.tasks.Dispatch == nil {
-			m.flowErr = fmt.Errorf("task dispatch isn't wired up")
-			return m, nil
-		}
-		m.target = p
-		m.flowErr = nil
-		m.sendNote = ""
-		m.kind = ""
-		m.mode = peersPickKind
-		m.input = newKindInput()
-		return m, textinput.Blink
 	case "s", "enter":
 		if len(m.peers) == 0 || m.cursor >= len(m.peers) {
 			return m, nil
@@ -502,71 +347,13 @@ func (m peersModel) updateReady(key tea.KeyMsg) (peersModel, tea.Cmd) {
 	return m, nil
 }
 
-func (m peersModel) updatePickKind(key tea.KeyMsg) (peersModel, tea.Cmd) {
-	switch key.Type {
-	case tea.KeyEsc:
-		return m.cancelFlow(), nil
-	case tea.KeyEnter:
-		kind := strings.TrimSpace(m.input.Value())
-		if kind == "" {
-			return m, nil
-		}
-		m.kind = kind
-		m.flowErr = nil
-		m.mode = peersDispatching
-		m.input.Blur()
-		m, ctx := m.startWait()
-		return m, dispatchTaskCmd(ctx, m.tasks.Dispatch, m.target, kind)
-	}
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(key)
-	return m, cmd
-}
-
 func (m peersModel) cancelFlow() peersModel {
-	if m.stopTask != nil {
-		m.stopTask()
-		m.stopTask = nil
-	}
 	m.mode = peersBrowsing
 	m.input.Blur()
 	m.manifest = nil
 	m.flowErr = nil
 	m.path = ""
-	m.kind = ""
-	m.taskID = ""
 	return m
-}
-
-// gives the next task wait a context that esc can cancel, ending the previous one
-func (m peersModel) startWait() (peersModel, context.Context) {
-	if m.stopTask != nil {
-		m.stopTask()
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	m.stopTask = cancel
-	return m, ctx
-}
-
-// a task's output cut to one short line for the status note
-// e.g. "hello\nworld\n" gives "hello world"; past 200 characters it ends in …
-func outputPreview(out []byte) string {
-	const limit = 200
-	s := []rune(strings.Join(strings.Fields(string(out)), " "))
-	if len(s) == 0 {
-		return "(no output)"
-	}
-	if len(s) > limit {
-		return string(s[:limit]) + "…"
-	}
-	return string(s)
-}
-
-func newKindInput() textinput.Model {
-	ti := newPathInput()
-	ti.Placeholder = "task kind, e.g. hello"
-	ti.CharLimit = 64
-	return ti
 }
 
 func newPathInput() textinput.Model {
@@ -655,8 +442,6 @@ func (m peersModel) View() string {
 
 	switch m.mode {
 	case peersBrowsing:
-	case peersPickKind, peersDispatching:
-		return renderPane("TASK", m.taskView(), width, height)
 	default:
 		return renderPane("SEND", m.sendView(), width, height)
 	}
@@ -688,7 +473,7 @@ func (m peersModel) View() string {
 		if p.IP.IsValid() {
 			ip = p.IP.String()
 		}
-		row := fmt.Sprintf("%s f%s t%s %-20s %-16s %s%s", statusPill, m.trustMarker(p.ID), m.taskTrustMarker(p.ID), peerLabel(p), ip, routeCell(p), seen)
+		row := fmt.Sprintf("%s f%s %-20s %-16s %s%s", statusPill, m.trustMarker(p.ID), peerLabel(p), ip, routeCell(p), seen)
 		if i == m.cursor {
 			rows = append(rows, style.Selected.Render("▸ ")+row)
 		} else {
@@ -743,28 +528,6 @@ func (m peersModel) sendView() string {
 		}
 	}
 
-	if m.flowErr != nil {
-		lines = append(lines, "", lipgloss.NewStyle().Foreground(style.Danger).Render(m.flowErr.Error()))
-	}
-	return strings.Join(lines, "\n")
-}
-
-// the task screen: which peer, which kind, and whether we're still waiting for yes or no
-func (m peersModel) taskView() string {
-	muted := lipgloss.NewStyle().Foreground(style.Muted)
-	accent := lipgloss.NewStyle().Foreground(style.Accent).Bold(true)
-
-	lines := []string{muted.Render("to  ") + accent.Render(peerLabel(m.target))}
-	switch m.mode {
-	case peersPickKind:
-		lines = append(lines, muted.Render("kind")+" "+m.input.View())
-	case peersDispatching:
-		status := "offered… waiting for them to accept or refuse"
-		if m.taskID != "" {
-			status = "accepted… running there, waiting for the result"
-		}
-		lines = append(lines, muted.Render("kind")+" "+m.kind, "", muted.Render(status))
-	}
 	if m.flowErr != nil {
 		lines = append(lines, "", lipgloss.NewStyle().Foreground(style.Danger).Render(m.flowErr.Error()))
 	}
@@ -916,11 +679,6 @@ func checkSinglePath(p string) error {
 // whether a peer may send this node files: ✓ allowed, ✗ blocked, or · no choice yet (the default applies)
 func (m peersModel) trustMarker(stableID string) string {
 	return decisionMarker(m.trusted, stableID)
-}
-
-// the same marker, for who may send tasks
-func (m peersModel) taskTrustMarker(stableID string) string {
-	return decisionMarker(m.taskTrust, stableID)
 }
 
 // one peer's mark from a saved decisions map

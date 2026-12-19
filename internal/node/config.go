@@ -20,8 +20,8 @@ import (
 //	node.Config{DataDir: "./data2", ProfileName: "", TailscaleHostname: "bravo"}
 //
 //	what can end up in ~/.edgegrid/primary/ (inbox, runs and the acl files only once used or hand-made)
-//	node.id  hostname.suffix  tailscale.ip  tsnet/  edgegrid.db  edgegrid.log  tasks.json
-//	runs/  inbox/  acl/  acl.default  acl-tasks/  acl-tasks.default  max_blob_bytes
+//	node.id  hostname.suffix  tailscale.ip  tsnet/  edgegrid.db  edgegrid.log
+//	runs/  inbox/  acl/  acl.default  acl-jobs/  acl-jobs.default  max_blob_bytes
 type Config struct {
 	DataDir     string // directory for node identity and token files (default ./data)
 	ProfileName string // profile that gave DataDir, "" if --data-dir or DATA_DIR was used instead

@@ -15,40 +15,21 @@ import (
 	"github.com/edgegrid/edgegrid/internal/task"
 )
 
-// offers a task to each peer in turn and returns the first that accepts, so the caller knows whom to ask for the result
+// offers a job to each peer in turn, then sends the wanted files from dir to the first that says yes
 // it tries every peer it is given, online or not; callers drop offline ones first
-//
-//	peers = []discovery.Peer{alpha5-a720, bravo}, task kind "hello"
-//	alpha5-a720 says busy, bravo says yes   → bravo, nil; a "sent" row is saved for bravo
-//
-//	both say no → discovery.Peer{}, and an error of one line per peer:
-//		alpha5-a720: peer refused the transfer: this node is already running a task
-//		bravo: peer refused the transfer: this node cannot run task kind "hello"
-//		no peer accepted the task
-func (a *Node) DispatchTask(ctx context.Context, peers []discovery.Peer, t *task.Task) (discovery.Peer, error) {
-	if t.IsJob() {
-		return discovery.Peer{}, errors.New("task: a job needs its folder, use DispatchJob")
-	}
-	return a.dispatch(ctx, peers, t, nil)
-}
-
-// offers a job to each peer in turn like DispatchTask, then sends the wanted files from dir to the one that said yes
 // a broken upload isn't tried on the next peer; the job is recorded here as failed, since the peer has already dropped it
 //
-//	bravo says yes, wants all 7 files, all sent     → bravo, nil
-//	bravo says yes, link drops during train-images  → bravo, "upload to bravo broke: …"; the sent row says failed
-//	train.py was saved again after it was listed    → bravo, "upload to bravo broke: train.py changed after it was listed; send again"
+//	alpha5-a720 says busy, bravo says yes, all 7 files sent  → bravo, nil; a "sent" row is saved for bravo
+//	bravo says yes, link drops during train-images           → bravo, "upload to bravo broke: …"; the sent row says failed
+//	train.py was saved again after it was listed             → bravo, "upload to bravo broke: train.py changed after it was listed; send again"
+//	both say no → discovery.Peer{}, and an error of one line per peer:
+//		alpha5-a720: peer refused the transfer: this node is already running a task
+//		bravo: peer refused the transfer: this node is not accepting jobs from you
+//		no peer accepted the task
 func (a *Node) DispatchJob(ctx context.Context, peers []discovery.Peer, t *task.Task, dir string) (discovery.Peer, error) {
 	if !t.IsJob() {
-		return discovery.Peer{}, errors.New("task: not a job, use DispatchTask")
+		return discovery.Peer{}, errors.New("task: not a job, it has no command to run")
 	}
-	return a.dispatch(ctx, peers, t, func(conn net.Conn, peer discovery.Peer) error {
-		return a.sendJobFiles(conn, t, dir, peer.Hostname)
-	})
-}
-
-// the loop both share; afterYes, if set, runs on the same connection once a peer accepts
-func (a *Node) dispatch(ctx context.Context, peers []discovery.Peer, t *task.Task, afterYes func(net.Conn, discovery.Peer) error) (discovery.Peer, error) {
 	var errs []error
 
 	for _, peer := range peers {
@@ -73,12 +54,10 @@ func (a *Node) dispatch(ctx context.Context, peers []discovery.Peer, t *task.Tas
 		}
 
 		a.recordSentTask(t, peer)
-		if afterYes != nil {
-			if err := afterYes(conn, peer); err != nil {
-				conn.Close()
-				a.recordSentFailed(t, "upload broke: "+err.Error())
-				return peer, fmt.Errorf("upload to %s broke: %w", peer.Hostname, err)
-			}
+		if err := a.sendJobFiles(conn, t, dir, peer.Hostname); err != nil {
+			conn.Close()
+			a.recordSentFailed(t, "upload broke: "+err.Error())
+			return peer, fmt.Errorf("upload to %s broke: %w", peer.Hostname, err)
 		}
 		conn.Close()
 		return peer, nil // this peer accepted — dispatch is done

@@ -20,30 +20,13 @@ import (
 	"github.com/edgegrid/edgegrid/internal/task"
 )
 
-// a test node with what New sets up for tasks: an executor with test kinds and a run context
-// marker is the file the "write" kind writes its input to, so a test can prove a run happened
+// a test node with what New sets up for jobs: an executor, a database and a run context
+// marker is the file the "write" script writes its input to, so a test can prove a run happened
 func nodeForTasks(t *testing.T) (n *Node, marker string) {
 	t.Helper()
 	n = nodeWithDir(t)
-	marker = filepath.Join(t.TempDir(), "marker")
-
-	e, err := executor.New([]executor.Definition{
-		{Kind: "noop", Runtime: executor.RuntimeBare, Entrypoint: []string{"true"}},
-		{Kind: "write", Runtime: executor.RuntimeBare, Entrypoint: []string{"sh", "-c", "cat > " + marker}},
-		{Kind: "echo", Runtime: executor.RuntimeBare, Entrypoint: []string{"cat"}},
-		{Kind: "fail", Runtime: executor.RuntimeBare, Entrypoint: []string{"sh", "-c", "echo boom >&2; exit 3"}},
-		{Kind: "sleep", Runtime: executor.RuntimeBare, Entrypoint: []string{"sleep", "30"}},
-		// leaves a model, a folder and a link in its results folder, like a training run might
-		{Kind: "train", Runtime: executor.RuntimeBare, Entrypoint: []string{"sh", "-c",
-			`cd "$EDGEGRID_OUTPUT_DIR" && printf trained > model.pt && mkdir checkpoints && ln -s /etc/passwd passwd && echo loss 0.03`}},
-		// writes half a model, then crashes
-		{Kind: "crash", Runtime: executor.RuntimeBare, Entrypoint: []string{"sh", "-c",
-			`printf half > "$EDGEGRID_OUTPUT_DIR/model.pt"; exit 1`}},
-	}, []executor.Runtime{executor.Bare{}}, filepath.Join(n.cfg.DataDir, taskRunsDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.executor = e
+	marker = filepath.Join(n.cfg.DataDir, "marker")
+	n.executor = executor.New(executor.Bare{})
 	store, err := db.Open(filepath.Join(n.cfg.DataDir, historyFile))
 	if err != nil {
 		t.Fatal(err)
@@ -58,35 +41,42 @@ func nodeForTasks(t *testing.T) (n *Node, marker string) {
 	return n, marker
 }
 
-// sends a task through the real handlePeer -> receiveTask -> task.ProcessTask path, not just checkTaskAccept
-func sendTaskThroughHandlePeer(t *testing.T, n *Node, stableID, kind string, input json.RawMessage) error {
+// the shell script each test job runs, by name; the job sends it as run.sh and runs "sh run.sh"
+func testScript(n *Node, name string) string {
+	return map[string]string{
+		"noop":  "true",
+		"write": "cat > " + filepath.Join(n.cfg.DataDir, "marker"),
+		"echo":  "cat",
+		"fail":  "echo boom >&2; exit 3",
+		"sleep": "sleep 30",
+		// leaves a model, a folder and a link in its results folder, like a training run might
+		"train": `cd "$EDGEGRID_OUTPUT_DIR" && printf trained > model.pt && mkdir checkpoints && ln -s /etc/passwd passwd && echo loss 0.03`,
+		// writes half a model, then crashes
+		"crash": `printf half > "$EDGEGRID_OUTPUT_DIR/model.pt"; exit 1`,
+	}[name]
+}
+
+// a one-file job that runs the named test script with input on stdin
+func testJob(t *testing.T, n *Node, name string, input json.RawMessage) (*task.Task, string) {
 	t.Helper()
-	_, err := sendTaskID(t, n, stableID, kind, input)
+	tk, src := senderJob(t, name, map[string]string{"run.sh": testScript(n, name)})
+	tk.Run = []string{"sh", "run.sh"}
+	tk.Input = input
+	return tk, src
+}
+
+// sends a job through the real handlePeer -> receiveTask -> takeJob path, files and all
+func sendTaskThroughHandlePeer(t *testing.T, n *Node, stableID, name string, input json.RawMessage) error {
+	t.Helper()
+	_, err := sendTaskID(t, n, stableID, name, input)
 	return err
 }
 
-// same, but also returns the offered task's ID
-func sendTaskID(t *testing.T, n *Node, stableID, kind string, input json.RawMessage) (string, error) {
+// same, but also returns the job's ID
+func sendTaskID(t *testing.T, n *Node, stableID, name string, input json.RawMessage) (string, error) {
 	t.Helper()
-
-	tk, err := task.New(kind, task.Requirements{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tk.Input = input
-
-	sender, receiver := net.Pipe()
-	defer sender.Close()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		n.handlePeer(peerWho(stableID), taskHello(), receiver)
-	}()
-
-	sendErr := task.Offer(sender, tk)
-	<-done
-	return tk.ID, sendErr
+	tk, src := testJob(t, n, name, input)
+	return tk.ID, sendJob(t, n, stableID, tk, src, 0)
 }
 
 func peerWho(stableID string) *apitype.WhoIsResponse {
@@ -99,7 +89,7 @@ func taskHello() discovery.Hello {
 
 func trust(t *testing.T, n *Node, stableID string) {
 	t.Helper()
-	if err := n.SetTaskTrust(stableID, stableID, true); err != nil {
+	if err := jobACL.set(n.cfg.DataDir, stableID, stableID, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,7 +113,7 @@ func TestHandlePeerRunsATaskForAnAllowedPeer(t *testing.T) {
 	}
 }
 
-// who counts for the task ACL is who Tailscale says, not who the hello claims
+// who counts for the job ACL is who Tailscale says, not who the hello claims
 func TestHandlePeerIgnoresTheClaimedNodeIDForTasks(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "claimed-id")
@@ -135,22 +125,35 @@ func TestHandlePeerIgnoresTheClaimedNodeIDForTasks(t *testing.T) {
 	}
 }
 
-// an unknown kind is refused before the verdict, so the sender moves on to the next peer
-func TestHandlePeerRefusesAnUnknownKind(t *testing.T) {
+// a task with no command, as an older "task send hello" sends, is refused before the verdict
+func TestHandlePeerRefusesATaskWithoutACommand(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
+	hello, err := task.New("hello", task.Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	err := sendTaskThroughHandlePeer(t, n, "friend", "resnet", nil)
+	sender, receiver := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.handlePeer(peerWho("friend"), taskHello(), receiver)
+	}()
+	err = task.Offer(sender, hello)
+	sender.Close()
+	<-done
+
 	var refused *task.RefusedError
-	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "resnet") {
-		t.Fatalf("Offer error = %v, want a refusal naming the kind", err)
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "only runs jobs") {
+		t.Fatalf("Offer error = %v, want the jobs-only refusal", err)
 	}
 	if !n.taskSlot.TryClaim() {
-		t.Error("an unrunnable kind left the slot claimed")
+		t.Error("a task without a command left the slot claimed")
 	}
 }
 
-// Input travels from the dispatcher's Task all the way to the process's stdin.
+// Input travels from the sender's job all the way to the process's stdin.
 func TestHandlePeerRunsTheTaskWithItsInput(t *testing.T) {
 	n, marker := nodeForTasks(t)
 	trust(t, n, "friend")
@@ -204,10 +207,7 @@ func TestHandlePeerFreesTheSlotWhenTheVerdictCannotBeSent(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	tk, err := task.New("noop", task.Requirements{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tk, _ := testJob(t, n, "noop", nil)
 	sender, receiver := net.Pipe()
 
 	done := make(chan struct{})

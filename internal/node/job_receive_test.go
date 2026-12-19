@@ -204,12 +204,12 @@ func assertJobCleanedUp(t *testing.T, n *Node, id string) {
 	}
 }
 
-// a job runs its own command in its own folder, never a tasks.json entry with the same name
+// a job runs its own command in its own folder
 // the command reads a file it was sent and leaves a result file, like a training script
 func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
-	n, marker := nodeForTasks(t)
+	n, _ := nodeForTasks(t)
 	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
-	tk, src := senderJob(t, "write", map[string]string{ // "write" is a tasks.json kind in nodeForTasks
+	tk, src := senderJob(t, "train-mnist", map[string]string{
 		"train.sh":   `cat data/x.txt; printf trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; pwd > "$EDGEGRID_OUTPUT_DIR/where.txt"`,
 		"data/x.txt": "epoch 1 loss 0.21\n",
 	})
@@ -221,7 +221,7 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	n.runs.Wait()
 
 	rec := jobRow(t, n, tk.ID)
-	if rec.Status != db.TaskDone || string(rec.Output) != "epoch 1 loss 0.21\n" || rec.Kind != "write" {
+	if rec.Status != db.TaskDone || string(rec.Output) != "epoch 1 loss 0.21\n" || rec.Kind != "train-mnist" {
 		t.Fatalf("row = %s %q output %q kind %q", rec.Status, rec.Error, rec.Output, rec.Kind)
 	}
 	var names []string
@@ -236,9 +236,6 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	where, _ := os.ReadFile(filepath.Join(n.ResultsDir(tk.ID), "where.txt"))
 	if strings.TrimSpace(string(where)) != jobDir {
 		t.Errorf("ran in %q, want %q", strings.TrimSpace(string(where)), jobDir)
-	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("the tasks.json entry ran for a job")
 	}
 	assertJobCleanedUp(t, n, tk.ID)
 }
@@ -335,14 +332,10 @@ func TestSendJobFilesSaysWhichFileChanged(t *testing.T) {
 	}
 }
 
-func TestDispatchRefusesTheWrongKindOfTask(t *testing.T) {
+func TestDispatchJobRefusesATaskWithoutACommand(t *testing.T) {
 	n := nodeWithDir(t)
-	tk, src := senderJob(t, "train-mnist", map[string]string{"train.py": "x"})
-	if _, err := n.DispatchTask(t.Context(), nil, tk); err == nil || !strings.Contains(err.Error(), "use DispatchJob") {
-		t.Errorf("DispatchTask(job) err = %v", err)
-	}
 	hello, _ := task.New("hello", task.Requirements{})
-	if _, err := n.DispatchJob(t.Context(), nil, hello, src); err == nil || !strings.Contains(err.Error(), "not a job") {
+	if _, err := n.DispatchJob(t.Context(), nil, hello, t.TempDir()); err == nil || !strings.Contains(err.Error(), "no command") {
 		t.Errorf("DispatchJob(hello) err = %v", err)
 	}
 }

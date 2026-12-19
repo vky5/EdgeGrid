@@ -1,11 +1,9 @@
 package node
 
 import (
-	"errors"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/edgegrid/edgegrid/internal/task"
@@ -20,7 +18,7 @@ func TestCheckJobAccept(t *testing.T) {
 		{"no file, no default", func(*testing.T, *Node) {}, false},
 		{"allowed", func(t *testing.T, n *Node) { mustSet(t, jobACL.set(n.cfg.DataDir, "peer1", "laptop", true)) }, true},
 		{"blocked", func(t *testing.T, n *Node) { mustSet(t, jobACL.set(n.cfg.DataDir, "peer1", "laptop", false)) }, false},
-		{"task trust doesn't count", func(t *testing.T, n *Node) { mustSet(t, n.SetTaskTrust("peer1", "laptop", true)) }, false},
+		{"file trust doesn't count", func(t *testing.T, n *Node) { mustSet(t, n.SetTrust("peer1", "laptop", true)) }, false},
 		{"default allow", func(t *testing.T, n *Node) {
 			mustSet(t, os.WriteFile(filepath.Join(n.cfg.DataDir, jobACLDefaultFile), []byte("allow\n"), 0o600))
 		}, true},
@@ -70,15 +68,4 @@ func offerJob(t *testing.T, n *Node, stableID, kind string) error {
 	sender.Close()
 	<-done
 	return err
-}
-
-func TestJobFromAPeerTrustedOnlyForTasksIsRefused(t *testing.T) {
-	n, _ := nodeForTasks(t)
-	trust(t, n, "friend") // acl-tasks only
-
-	err := offerJob(t, n, "friend", "noop")
-	var refused *task.RefusedError
-	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "not accepting jobs from you") {
-		t.Fatalf("err = %v, want the jobs refusal", err)
-	}
 }

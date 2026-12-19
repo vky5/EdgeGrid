@@ -194,7 +194,7 @@ type RefusedError = blob.RefusedError
 //
 //	nil                                                                   → bravo took it and is running it
 //	*RefusedError "peer refused the transfer: this node is already running a task"
-//	*RefusedError "peer refused the transfer: this node cannot run task kind \"resnet\""
+//	*RefusedError "peer refused the transfer: this node is not accepting jobs from you"
 //	"blob: read verdict: EOF"                                             → bravo hung up without answering
 func Offer(rw io.ReadWriter, t *Task) error {
 	if err := WriteTask(rw, t); err != nil {

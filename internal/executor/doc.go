@@ -1,2 +1,2 @@
-// Package executor runs tasks: a Definition says what to run for each kind, and a Runtime runs it.
+// Package executor runs a job's command with a Runtime, today only as a plain process (Bare).
 package executor

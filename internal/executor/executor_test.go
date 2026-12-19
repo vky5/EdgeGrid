@@ -9,24 +9,14 @@ import (
 	"time"
 )
 
-func bare(kind string, entrypoint ...string) Definition {
-	return Definition{Kind: kind, Runtime: RuntimeBare, Entrypoint: entrypoint}
-}
-
-func newTestExecutor(t *testing.T, defs ...Definition) (*Executor, string) {
+// runs command once in a fresh folder, the way a job runs
+func run(t *testing.T, ctx context.Context, input []byte, outDir string, command ...string) ([]byte, error) {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "runs")
-	e, err := New(defs, []Runtime{Bare{}}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e, root
+	return New(Bare{}).RunJob(ctx, t.TempDir(), command, input, outDir)
 }
 
 func TestRunReturnsStdout(t *testing.T) {
-	e, _ := newTestExecutor(t, bare("hello", "echo", "hello world"))
-
-	out, err := e.Run(context.Background(), "hello", nil, "")
+	out, err := run(t, context.Background(), nil, "", "echo", "hello world")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +26,7 @@ func TestRunReturnsStdout(t *testing.T) {
 }
 
 func TestRunFeedsInputOnStdin(t *testing.T) {
-	e, _ := newTestExecutor(t, bare("echo", "cat"))
-
-	out, err := e.Run(context.Background(), "echo", []byte(`{"x":1}`), "")
+	out, err := run(t, context.Background(), []byte(`{"x":1}`), "", "cat")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,21 +36,18 @@ func TestRunFeedsInputOnStdin(t *testing.T) {
 }
 
 func TestRunReportsAFailingProcessWithItsStderr(t *testing.T) {
-	e, _ := newTestExecutor(t, bare("fail", "sh", "-c", "echo boom >&2; exit 3"))
-
-	_, err := e.Run(context.Background(), "fail", nil, "")
+	_, err := run(t, context.Background(), nil, "", "sh", "-c", "echo boom >&2; exit 3")
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err = %v, want a failure that includes stderr", err)
 	}
 }
 
 func TestRunIsKilledWhenTheContextIsCancelled(t *testing.T) {
-	e, _ := newTestExecutor(t, bare("sleep", "sleep", "30"))
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 
 	start := time.Now()
-	_, err := e.Run(ctx, "sleep", nil, "")
+	_, err := run(t, ctx, nil, "", "sleep", "30")
 	if err == nil {
 		t.Fatal("a cancelled run reported success")
 	}
@@ -73,9 +58,8 @@ func TestRunIsKilledWhenTheContextIsCancelled(t *testing.T) {
 
 func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
 	// 2 MB of zeros, then a last line: the zeros at the start are dropped, the last line survives
-	e, _ := newTestExecutor(t, bare("chatty", "sh", "-c", "head -c 2000000 /dev/zero; echo test accuracy 0.9871"))
 
-	out, err := e.Run(context.Background(), "chatty", nil, "")
+	out, err := run(t, context.Background(), nil, "", "sh", "-c", "head -c 2000000 /dev/zero; echo test accuracy 0.9871")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,9 +70,8 @@ func TestRunKeepsTheEndOfLongOutput(t *testing.T) {
 
 func TestFailedRunShowsTheEndOfItsErrors(t *testing.T) {
 	// 10 KB of noise on stderr, then the line that says what broke
-	e, _ := newTestExecutor(t, bare("crash", "sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; echo 'ValueError: bad shape' >&2; exit 1"))
 
-	_, err := e.Run(context.Background(), "crash", nil, "")
+	_, err := run(t, context.Background(), nil, "", "sh", "-c", "head -c 10000 /dev/zero | tr '\\0' x >&2; echo 'ValueError: bad shape' >&2; exit 1")
 	if err == nil || !strings.Contains(err.Error(), "ValueError: bad shape") {
 		t.Errorf("err = %.200v…, want the last line of stderr in it", err)
 	}
@@ -116,89 +99,13 @@ func TestTailBuffer(t *testing.T) {
 	}
 }
 
-func TestRunCleansUpItsWorkDir(t *testing.T) {
-	e, root := newTestExecutor(t, bare("touch", "touch", "leftover"))
-
-	if _, err := e.Run(context.Background(), "touch", nil, ""); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("%d run dir(s) left behind", len(entries))
-	}
-}
-
-func TestSupports(t *testing.T) {
-	e, _ := newTestExecutor(t,
-		bare("hello", "echo"),
-		Definition{Kind: "needs-model", Runtime: RuntimeBare, Entrypoint: []string{"true"}, Artifacts: []Artifact{{URL: "x"}}},
-		Definition{Kind: "in-container", Runtime: "container", Entrypoint: []string{"true"}},
-	)
-
-	cases := map[string]bool{
-		"hello":        true,
-		"needs-model":  false, // artifact fetching isn't built
-		"in-container": false, // runtime not installed
-		"missing":      false,
-	}
-	for kind, want := range cases {
-		if got := e.Supports(kind); got != want {
-			t.Errorf("Supports(%q) = %v, want %v", kind, got, want)
-		}
-	}
-	if _, err := e.Run(context.Background(), "needs-model", nil, ""); err == nil {
-		t.Error("Run accepted a kind Supports rejects")
-	}
-}
-
-func TestNewRejectsBadDefinitions(t *testing.T) {
-	cases := map[string][]Definition{
-		"empty kind":     {bare("", "true")},
-		"no runtime":     {{Kind: "x", Entrypoint: []string{"true"}}},
-		"no entrypoint":  {{Kind: "x", Runtime: RuntimeBare}},
-		"duplicate kind": {bare("x", "true"), bare("x", "true")},
-	}
-	for name, defs := range cases {
-		if _, err := New(defs, []Runtime{Bare{}}, t.TempDir()); err == nil {
-			t.Errorf("New accepted a registry with %s", name)
-		}
-	}
-}
-
-func TestLoadDefinitions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	body := `[{"kind":"hello","runtime":"bare","entrypoint":["echo","hello world"]}]`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	defs, err := LoadDefinitions(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(defs) != 1 || defs[0].Kind != "hello" || defs[0].Runtime != RuntimeBare || len(defs[0].Entrypoint) != 2 {
-		t.Errorf("defs = %+v", defs)
-	}
-
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadDefinitions(path); err == nil {
-		t.Error("garbled registry was accepted")
-	}
-}
-
 func TestRunTellsTheProgramWhereToSaveFiles(t *testing.T) {
-	e, root := newTestExecutor(t, bare("train", "sh", "-c", `echo trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; echo done`))
 	outDir := filepath.Join(t.TempDir(), "results", "a7d40e19")
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	out, err := e.Run(context.Background(), "train", nil, outDir)
+	out, err := run(t, context.Background(), nil, outDir, "sh", "-c", `echo trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; echo done`)
 	if err != nil || string(out) != "done\n" {
 		t.Fatalf("out %q, err %v", out, err)
 	}
@@ -206,25 +113,18 @@ func TestRunTellsTheProgramWhereToSaveFiles(t *testing.T) {
 	if err != nil || string(b) != "trained\n" {
 		t.Errorf("model.pt = %q, %v; want it kept in outDir", b, err)
 	}
-	if entries, _ := os.ReadDir(root); len(entries) != 0 {
-		t.Errorf("%d run dir(s) left behind", len(entries))
-	}
 }
 
 func TestRunWithoutOutDirSetsNoVariable(t *testing.T) {
 	t.Setenv(OutputDirEnv, "") // the node's own environment shouldn't leak a value into the test
-	e, _ := newTestExecutor(t, bare("show", "sh", "-c", `echo "[$EDGEGRID_OUTPUT_DIR]"`))
-	out, err := e.Run(context.Background(), "show", nil, "")
+	out, err := run(t, context.Background(), nil, "", "sh", "-c", `echo "[$EDGEGRID_OUTPUT_DIR]"`)
 	if err != nil || string(out) != "[]\n" {
 		t.Errorf("out %q, err %v", out, err)
 	}
 }
 
 func TestRunJobRunsInItsFolderWithTheOutputDir(t *testing.T) {
-	e, err := New(nil, []Runtime{Bare{}}, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := New(Bare{})
 	dir, outDir := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"; cat`), 0o600); err != nil {
 		t.Fatal(err)
@@ -242,8 +142,7 @@ func TestRunJobRunsInItsFolderWithTheOutputDir(t *testing.T) {
 }
 
 func TestRunJobWithoutAPlainRuntime(t *testing.T) {
-	e, _ := New(nil, nil, t.TempDir())
-	if _, err := e.RunJob(t.Context(), t.TempDir(), []string{"true"}, nil, ""); err == nil {
+	if _, err := New().RunJob(t.Context(), t.TempDir(), []string{"true"}, nil, ""); err == nil {
 		t.Error("ran a job with no runtime")
 	}
 }

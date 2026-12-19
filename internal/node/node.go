@@ -173,7 +173,7 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 		tailscaleIP: ip4.String(),
 		nodeID:      ident.NodeID,
 		history:     history,
-		executor:    loadExecutor(cfg.DataDir),
+		executor:    executor.New(executor.Bare{}),
 		runCtx:      runCtx,
 		stopRuns:    stopRuns,
 	}, nil

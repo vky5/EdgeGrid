@@ -33,7 +33,7 @@ const maxBlobBytesFile = "max_blob_bytes"
 // big enough for a movie, small enough that one peer can't fill a disk
 const defaultMaxBlobBytes int64 = 10 << 30
 
-// who may send this node files; who may send tasks is kept apart in task_acl.go
+// who may send this node files; who may send jobs is kept apart in job_acl.go
 var fileACL = aclKind{dir: aclDir, defaultFile: aclDefaultFile}
 
 func aclLookup(dataDir, stableID string) (ACLEntry, bool, error) {
