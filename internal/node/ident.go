@@ -60,22 +60,6 @@ func RandomToken(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// this node's join-poll secret, made and saved on first call
-// proves to the coordinator that it is this node, not just someone who knows the ID
-func EnsurePollNonce(dataDir string) (string, error) {
-	if n := LoadToken(dataDir, "node.nonce"); n != "" {
-		return n, nil
-	}
-	nonce, err := RandomToken(32)
-	if err != nil {
-		return "", fmt.Errorf("generate poll nonce: %w", err)
-	}
-	if err := SaveToken(dataDir, "node.nonce", nonce); err != nil {
-		return "", fmt.Errorf("save poll nonce: %w", err)
-	}
-	return nonce, nil
-}
-
 // reads a saved value from a file in the data folder, or "" if there is none
 // e.g. hostname.suffix gives the 4-character suffix like 3f9a
 func LoadToken(dataDir, filename string) string {

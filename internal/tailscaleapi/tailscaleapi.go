@@ -1,5 +1,5 @@
 // Package tailscaleapi makes and revokes Tailscale join keys through Tailscale's API.
-// so a coordinator operator can let a new device join without inviting anyone or showing a Tailscale login
+// so this profile can let a new device join without inviting anyone or showing a Tailscale login
 package tailscaleapi
 
 import (
@@ -18,7 +18,7 @@ import (
 const apiBase = "https://api.tailscale.com/api/v2"
 
 // makes and revokes join keys with this profile's Tailscale API login
-// only ever loaded for a primary coordinator
+// loaded only when this profile has saved API credentials
 type Client struct {
 	tailnet      string
 	clientID     string

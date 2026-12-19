@@ -107,7 +107,7 @@ func nodeWithStore(t *testing.T) *Node {
 
 func TestSentRowIsRecordedAndFinished(t *testing.T) {
 	n := nodeWithStore(t)
-	tk, _ := task.New("hello", task.Requirements{})
+	tk, _ := task.New("hello", []string{"true"})
 	n.recordSentTask(tk, discovery.Peer{ID: "peer-b", Hostname: "bravo"})
 
 	rec, err := n.history.Task(db.RoleSent, tk.ID)
@@ -124,7 +124,7 @@ func TestSentRowIsRecordedAndFinished(t *testing.T) {
 
 func TestLostResultKeepsTheReasonAndIsNotFailed(t *testing.T) {
 	n := nodeWithStore(t)
-	tk, _ := task.New("hello", task.Requirements{})
+	tk, _ := task.New("hello", []string{"true"})
 	n.recordSentTask(tk, discovery.Peer{ID: "p", Hostname: "h"})
 
 	n.recordSentResult(tk.ID, task.ResultResponse{Status: task.StatusLost, Error: task.NoRecord})
@@ -136,7 +136,7 @@ func TestLostResultKeepsTheReasonAndIsNotFailed(t *testing.T) {
 
 func TestSentRecordingWithoutAStoreIsANoop(t *testing.T) {
 	n := nodeWithDir(t)
-	tk, _ := task.New("hello", task.Requirements{})
+	tk, _ := task.New("hello", []string{"true"})
 	n.recordSentTask(tk, discovery.Peer{ID: "p"})
 	n.recordSentResult(tk.ID, task.ResultResponse{Status: task.StatusDone})
 }

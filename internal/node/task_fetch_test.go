@@ -17,7 +17,7 @@ func trainedOnB(t *testing.T) (b *Node, taskID string) {
 	t.Helper()
 	b, _ = nodeForTasks(t)
 	trust(t, b, "alpha")
-	id, err := sendTaskID(t, b, "alpha", "train", nil)
+	id, err := sendTaskID(t, b, "alpha", "train")
 	if err != nil {
 		t.Fatal(err)
 	}

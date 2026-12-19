@@ -89,7 +89,7 @@ type jobWant struct {
 
 // the receiver's half, after the yes: says which files to send
 func WriteJobWant(w io.Writer, want []string) error {
-	return writeTaskFrame(w, jobWireVersion, jobWant{Want: want})
+	return writeTaskFrame(w, jobWant{Want: want})
 }
 
 // the sender's half, after the yes: reads which files to send, each one listed in the offer and only once

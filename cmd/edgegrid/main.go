@@ -273,11 +273,11 @@ func runJobSend(args []string) {
 		fmt.Fprintf(os.Stderr, "reading %s: %v\n", j.dir, err)
 		os.Exit(1)
 	}
-	t, err := task.New(j.kind, task.Requirements{})
+	t, err := task.New(j.kind, j.run)
 	if err != nil {
 		log.Fatalf("building task: %v", err)
 	}
-	t.Run, t.Files = j.run, files
+	t.Files = files
 	if err := t.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)

@@ -60,7 +60,7 @@ var bravo = discovery.Peer{ID: "bravo-id", Hostname: "bravo", Online: true}
 // records a task sent to bravo and returns its row, made age old, e.g. 8 days
 func sentRow(t *testing.T, n *Node, age time.Duration) db.TaskRecord {
 	t.Helper()
-	tk, _ := task.New("slow", task.Requirements{})
+	tk, _ := task.New("slow", []string{"true"})
 	n.recordSentTask(tk, bravo)
 	rec, err := n.history.Task(db.RoleSent, tk.ID)
 	if err != nil {

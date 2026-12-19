@@ -27,8 +27,8 @@ import (
 //		bravo: peer refused the transfer: this node is not accepting jobs from you
 //		no peer accepted the task
 func (a *Node) DispatchJob(ctx context.Context, peers []discovery.Peer, t *task.Task, dir string) (discovery.Peer, error) {
-	if !t.IsJob() {
-		return discovery.Peer{}, errors.New("task: not a job, it has no command to run")
+	if err := t.Validate(); err != nil {
+		return discovery.Peer{}, err
 	}
 	var errs []error
 

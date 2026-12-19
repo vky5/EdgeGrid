@@ -1,7 +1,6 @@
 package node
 
 import (
-	"encoding/json"
 	"net"
 	"strings"
 	"testing"
@@ -34,7 +33,7 @@ func TestResultIsStoredAndServedToTheDispatcher(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "write", json.RawMessage(`{"x":1}`))
+	id, err := sendTaskID(t, n, "friend", "write")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +49,7 @@ func TestResultCarriesTheProcessOutput(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "echo", json.RawMessage(`{"x":1}`))
+	id, err := sendTaskID(t, n, "friend", "echo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +65,7 @@ func TestResultIsRunningWhileTheTaskRuns(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "sleep", nil)
+	id, err := sendTaskID(t, n, "friend", "sleep")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +78,7 @@ func TestResultReportsAFailedRun(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "fail", nil)
+	id, err := sendTaskID(t, n, "friend", "fail")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +95,7 @@ func TestResultIsHiddenFromAnyoneButTheDispatcher(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "noop", nil)
+	id, err := sendTaskID(t, n, "friend", "noop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +124,7 @@ func TestTaskIsRefusedWhenResultsCannotBeRecorded(t *testing.T) {
 	trust(t, n, "friend")
 	n.history = nil
 
-	err := sendTaskThroughHandlePeer(t, n, "friend", "noop", nil)
+	err := sendTaskThroughHandlePeer(t, n, "friend", "noop")
 	var refused *task.RefusedError
 	if !asRefused(err, &refused) || !strings.Contains(refused.Reason, "record results") {
 		t.Fatalf("err = %v, want a can't-record refusal", err)
@@ -139,7 +138,7 @@ func TestShutdownMarksARunningTaskLost(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "sleep", nil)
+	id, err := sendTaskID(t, n, "friend", "sleep")
 	if err != nil {
 		t.Fatal(err)
 	}

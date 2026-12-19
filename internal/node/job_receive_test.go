@@ -87,7 +87,7 @@ func senderJob(t *testing.T, kind string, files map[string]string) (*task.Task, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk, err := task.New(kind, task.Requirements{})
+	tk, err := task.New(kind, []string{"true"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +334,8 @@ func TestSendJobFilesSaysWhichFileChanged(t *testing.T) {
 
 func TestDispatchJobRefusesATaskWithoutACommand(t *testing.T) {
 	n := nodeWithDir(t)
-	hello, _ := task.New("hello", task.Requirements{})
-	if _, err := n.DispatchJob(t.Context(), nil, hello, t.TempDir()); err == nil || !strings.Contains(err.Error(), "no command") {
+	hello := &task.Task{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
+	if _, err := n.DispatchJob(t.Context(), nil, hello, t.TempDir()); err == nil || !strings.Contains(err.Error(), "run is empty") {
 		t.Errorf("DispatchJob(hello) err = %v", err)
 	}
 }

@@ -43,12 +43,9 @@ internal/discovery/      membership snapshot, listener, hello exchange over the 
 internal/sysstat/        CPU/memory load, one build-tagged file per OS
 internal/blob/           chunked, hashed transfer of large opaque payloads
 internal/tui/            welcome screen, boot progress, dashboard (bubbletea)
-internal/planner/        (stub) turns a request into a plan — not yet implemented
-internal/executor/       (stub) does the work a plan describes — not yet implemented
+internal/task/           job offer, file list and result wire format
+internal/executor/       runs a job's command as a plain process
 ```
-
-`internal/planner` and `internal/executor` are single `doc.go` files today —
-declared intent, no code.
 
 `internal/discovery` is built and merged: nodes find each other and exchange
 identity on connect ([`peer-discovery.md`](peer-discovery.md)).
@@ -219,6 +216,6 @@ addresses.
   done; the intent field, chunk framing, sender, receiver and resume are
   not. Open decisions are listed there rather than guessed at here.
 - **Task dispatch** — declarative placement ("A publishes desired state, B
-  reconciles"), the thing `internal/planner` exists for. Still unproposed;
+  reconciles"), for a future scheduler. Still unproposed;
   see peer-discovery.md's deferred section for why it needs its own design
   pass rather than being an extension of either doc above.

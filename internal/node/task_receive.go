@@ -16,8 +16,8 @@ import (
 // the checks run in this order, and the first "no" is what the sender hears
 //
 //	alpha5-297b offers bravo...                       bravo answers
+//	an old "task send hello", wire version 1          "task: unsupported version: peer sent 1, this node speaks 2"
 //	not allowed in acl-jobs                           "this node is not accepting jobs from you"
-//	no command to run, e.g. an old "task send hello"  "this node only runs jobs: send a folder and a command"
 //	too big for this disk                             "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
 //	no database open                                  "this node can't record results"
 //	another job still running                         "this node is already running a task"
@@ -47,11 +47,6 @@ func (a *Node) receiveTask(
 	accept := func(t *task.Task) error {
 		if err := a.checkJobAccept(stableID, label); err != nil {
 			return err
-		}
-		// a task without a command came from an older sender that named an entry in tasks.json, which is gone
-		if !t.IsJob() {
-			log.Printf("task: refused %s: %q has no command to run", label, t.Kind)
-			return errors.New("this node only runs jobs: send a folder and a command")
 		}
 		if err := a.checkJobSpace(label, t.Files); err != nil {
 			return err
@@ -113,7 +108,7 @@ func (a *Node) runTask(t *task.Task, label string) {
 	var out []byte
 	var dir string
 	if dir, err = jobDirFor(a.cfg.DataDir, t.ID); err == nil {
-		out, err = a.executor.RunJob(a.runCtx, dir, t.Run, t.Input, outDir)
+		out, err = a.executor.RunJob(a.runCtx, dir, t.Run, nil, outDir)
 	}
 	if err != nil {
 		os.RemoveAll(outDir)

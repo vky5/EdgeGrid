@@ -27,7 +27,7 @@ func sendTasks(t *testing.T, n *Node, count int) []string {
 	t.Helper()
 	ids := make([]string, count)
 	for i := range ids {
-		tk, _ := task.New("slow", task.Requirements{})
+		tk, _ := task.New("slow", []string{"true"})
 		n.recordSentTask(tk, bravo)
 		ids[i] = tk.ID
 	}

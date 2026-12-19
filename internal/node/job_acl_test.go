@@ -51,7 +51,7 @@ func mustSet(t *testing.T, err error) {
 // if the receiver says yes, the sender hangs up without sending anything
 func offerJob(t *testing.T, n *Node, stableID, kind string) error {
 	t.Helper()
-	tk, err := task.New(kind, task.Requirements{})
+	tk, err := task.New(kind, []string{"true"})
 	if err != nil {
 		t.Fatal(err)
 	}

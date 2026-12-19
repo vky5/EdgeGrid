@@ -2,6 +2,7 @@ package task
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,11 +127,10 @@ const fakeSHA = "caf026f25d7140209f98072605307a438914b9ce6f3c14b23d15d9667241de5
 
 func jobTask(t *testing.T, files ...JobFile) *Task {
 	t.Helper()
-	tk, err := New("train-mnist", Requirements{})
+	tk, err := New("train-mnist", []string{"python", "train.py"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tk.Run = []string{"python", "train.py"}
 	tk.Files = files
 	return tk
 }
@@ -146,7 +146,7 @@ func TestValidateJob(t *testing.T) {
 		{"job without files", func(tk *Task) { tk.Files = nil }, ""},
 		{"run empty string", func(tk *Task) { tk.Run = []string{""} }, "run is empty"},
 		{"run empty list", func(tk *Task) { tk.Run = []string{} }, "run is empty"},
-		{"files without run", func(tk *Task) { tk.Run = nil }, "without a command"},
+		{"no run", func(tk *Task) { tk.Run = nil }, "run is empty"},
 		{"no kind", func(tk *Task) { tk.Kind = "" }, "kind is empty"},
 		{"unsafe path", func(tk *Task) { tk.Files = []JobFile{{Path: "../x", SHA256: fakeSHA}} }, "unsafe file path"},
 		{"twice", func(tk *Task) { tk.Files = []JobFile{ok, ok} }, "listed twice"},
@@ -170,33 +170,29 @@ func TestValidateJob(t *testing.T) {
 	}
 }
 
-func TestJobGoesAsVersion2AndTasksAsVersion1(t *testing.T) {
+func TestTaskRoundTripsAndOldVersionIsRefused(t *testing.T) {
 	var buf bytes.Buffer
 	job := jobTask(t, JobFile{Path: "data/MNIST/raw/x", Size: 5, SHA256: fakeSHA})
 	if err := WriteTask(&buf, job); err != nil {
 		t.Fatal(err)
 	}
-	if v := buf.Bytes()[0]; v != jobWireVersion {
-		t.Errorf("job version = %d, want %d", v, jobWireVersion)
+	if v := buf.Bytes()[0]; v != wireVersion {
+		t.Errorf("version = %d, want %d", v, wireVersion)
 	}
 	got, err := ReadTask(&buf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.IsJob() || got.Kind != "train-mnist" || strings.Join(got.Run, " ") != "python train.py" || len(got.Files) != 1 || got.Files[0] != job.Files[0] {
+	if got.Kind != "train-mnist" || strings.Join(got.Run, " ") != "python train.py" || len(got.Files) != 1 || got.Files[0] != job.Files[0] {
 		t.Errorf("round trip = %+v", got)
 	}
 
+	// an old "task send hello" from before jobs went as version 1
 	buf.Reset()
-	hello, _ := New("hello", Requirements{})
-	if err := WriteTask(&buf, hello); err != nil {
-		t.Fatal(err)
-	}
-	if v := buf.Bytes()[0]; v != taskWireVersion {
-		t.Errorf("tasks.json task version = %d, want %d, so older nodes still take it", v, taskWireVersion)
-	}
-	if !bytes.Contains(buf.Bytes(), []byte(`"kind":"hello"`)) || bytes.Contains(buf.Bytes(), []byte(`"run"`)) {
-		t.Errorf("tasks.json task body = %s", buf.Bytes()[5:])
+	buf.Write([]byte{1, 0, 0, 0, 2})
+	buf.WriteString("{}")
+	if _, err := ReadTask(&buf); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Errorf("version 1: err = %v, want ErrUnsupportedVersion", err)
 	}
 }
 

@@ -16,7 +16,7 @@ func LogPath(dataDir string) string {
 }
 
 // sends every log.Printf to the log file, and to the terminal too unless the TUI is showing
-// e.g. tsnet status, NATS connects and join events all land in edgegrid.log
+// e.g. tsnet status, file transfers and jobs all land in edgegrid.log
 // the returned func closes the file on shutdown
 func SetupLog(dataDir string, tuiMode bool) (closeFn func() error, err error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {

@@ -14,7 +14,7 @@ func TestOfferAndClaimRoundTrip(t *testing.T) {
 	defer dispatcher.Close()
 	defer target.Close()
 
-	sent, err := New("noop", Requirements{CPUCores: 2, MemoryMB: 512, GPU: true})
+	sent, err := New("noop", []string{"python", "train.py"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -27,8 +27,8 @@ func TestOfferAndClaimRoundTrip(t *testing.T) {
 			if got.Kind != "noop" {
 				t.Errorf("ProcessTask saw Kind = %q, want noop", got.Kind)
 			}
-			if got.Requirements != sent.Requirements {
-				t.Errorf("ProcessTask saw Requirements = %+v, want %+v", got.Requirements, sent.Requirements)
+			if strings.Join(got.Run, " ") != "python train.py" {
+				t.Errorf("ProcessTask saw Run = %q, want python train.py", got.Run)
 			}
 			return nil
 		})
@@ -45,7 +45,7 @@ func TestOfferAndClaimRoundTrip(t *testing.T) {
 func TestNewIDsDontCollide(t *testing.T) {
 	seen := map[string]bool{}
 	for range 1000 {
-		tk, err := New("noop", Requirements{})
+		tk, err := New("noop", []string{"true"})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
@@ -58,8 +58,7 @@ func TestNewIDsDontCollide(t *testing.T) {
 }
 
 func TestNewSetsAllFields(t *testing.T) {
-	req := Requirements{CPUCores: 4, MemoryMB: 1024, GPU: true}
-	tk, err := New("noop", req)
+	tk, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -69,13 +68,13 @@ func TestNewSetsAllFields(t *testing.T) {
 	if tk.Kind != "noop" {
 		t.Errorf("Kind = %q, want noop", tk.Kind)
 	}
-	if tk.Requirements != req {
-		t.Errorf("Requirements = %+v, want %+v", tk.Requirements, req)
+	if len(tk.Run) != 1 || tk.Run[0] != "true" {
+		t.Errorf("Run = %q, want [true]", tk.Run)
 	}
 }
 
 func TestValidateAcceptsAWellFormedTask(t *testing.T) {
-	tk, err := New("noop", Requirements{CPUCores: 2, MemoryMB: 512})
+	tk, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -85,7 +84,7 @@ func TestValidateAcceptsAWellFormedTask(t *testing.T) {
 }
 
 func TestValidateRejectsBadTasks(t *testing.T) {
-	good, err := New("noop", Requirements{})
+	good, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -94,11 +93,10 @@ func TestValidateRejectsBadTasks(t *testing.T) {
 		name string
 		tk   Task
 	}{
-		{"empty id", Task{ID: "", Kind: good.Kind}},
-		{"malformed id", Task{ID: "not-a-uuid", Kind: good.Kind}},
-		{"empty kind", Task{ID: good.ID, Kind: ""}},
-		{"negative cpu cores", Task{ID: good.ID, Kind: good.Kind, Requirements: Requirements{CPUCores: -1}}},
-		{"negative memory", Task{ID: good.ID, Kind: good.Kind, Requirements: Requirements{MemoryMB: -1}}},
+		{"empty id", Task{ID: "", Kind: good.Kind, Run: good.Run}},
+		{"malformed id", Task{ID: "not-a-uuid", Kind: good.Kind, Run: good.Run}},
+		{"empty kind", Task{ID: good.ID, Kind: "", Run: good.Run}},
+		{"no command", Task{ID: good.ID, Kind: good.Kind}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -150,7 +148,7 @@ func TestProcessTaskRefusalReachesTheOfferer(t *testing.T) {
 		})
 	}()
 
-	sent, err := New("noop", Requirements{})
+	sent, err := New("noop", []string{"true"})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -174,7 +172,7 @@ func header(version byte, length uint32) []byte {
 
 func TestReadTaskRejectsOversizedLength(t *testing.T) {
 	var buf bytes.Buffer
-	buf.Write(header(taskWireVersion, maxTaskSize+1))
+	buf.Write(header(wireVersion, maxTaskSize+1))
 
 	if _, err := ReadTask(&buf); err == nil {
 		t.Error("an oversized length was accepted")
@@ -184,7 +182,7 @@ func TestReadTaskRejectsOversizedLength(t *testing.T) {
 func TestReadTaskRejectsGarbledBody(t *testing.T) {
 	var buf bytes.Buffer
 	body := []byte("not json")
-	buf.Write(header(taskWireVersion, uint32(len(body))))
+	buf.Write(header(wireVersion, uint32(len(body))))
 	buf.Write(body)
 
 	if _, err := ReadTask(&buf); err == nil {
@@ -194,7 +192,7 @@ func TestReadTaskRejectsGarbledBody(t *testing.T) {
 
 func TestReadTaskRejectsAWrongVersionBeforeReadingTheBody(t *testing.T) {
 	var buf bytes.Buffer
-	buf.Write(header(jobWireVersion+1, maxTaskSize*10)) // huge length, never read
+	buf.Write(header(wireVersion+1, maxTaskSize*10)) // huge length, never read
 	buf.WriteString("garbage that must never be touched")
 
 	_, err := ReadTask(&buf)
@@ -217,7 +215,7 @@ func TestProcessTaskRefusesAWrongVersionInsteadOfHanging(t *testing.T) {
 	// a header with the wrong version, written by hand
 	// the body is never read, so this write waits until the deferred Close
 	go func() {
-		_, _ = dispatcher.Write(append(header(jobWireVersion+1, 2), []byte("{}")...))
+		_, _ = dispatcher.Write(append(header(wireVersion+1, 2), []byte("{}")...))
 	}()
 
 	err := ReadVerdict(dispatcher)

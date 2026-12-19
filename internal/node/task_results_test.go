@@ -15,7 +15,7 @@ func TestDoneRunKeepsItsFilesAndListsThem(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "train", nil)
+	id, err := sendTaskID(t, n, "friend", "train")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestRunWithoutFilesLeavesNoFolder(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "echo", nil)
+	id, err := sendTaskID(t, n, "friend", "echo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestFailedRunDropsItsFiles(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	id, err := sendTaskID(t, n, "friend", "crash", nil)
+	id, err := sendTaskID(t, n, "friend", "crash")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestListResultFilesHashesEachFile(t *testing.T) {
 func TestSenderFetchesTheFilesThroughHandlePeer(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
-	id, err := sendTaskID(t, n, "friend", "train", nil)
+	id, err := sendTaskID(t, n, "friend", "train")
 	if err != nil {
 		t.Fatal(err)
 	}

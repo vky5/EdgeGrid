@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -21,7 +20,7 @@ import (
 )
 
 // a test node with what New sets up for jobs: an executor, a database and a run context
-// marker is the file the "write" script writes its input to, so a test can prove a run happened
+// marker is the file the "write" script writes "ran" to, so a test can prove a run happened
 func nodeForTasks(t *testing.T) (n *Node, marker string) {
 	t.Helper()
 	n = nodeWithDir(t)
@@ -45,8 +44,8 @@ func nodeForTasks(t *testing.T) (n *Node, marker string) {
 func testScript(n *Node, name string) string {
 	return map[string]string{
 		"noop":  "true",
-		"write": "cat > " + filepath.Join(n.cfg.DataDir, "marker"),
-		"echo":  "cat",
+		"write": "printf ran > " + filepath.Join(n.cfg.DataDir, "marker"),
+		"echo":  `printf '{"x":1}'`,
 		"fail":  "echo boom >&2; exit 3",
 		"sleep": "sleep 30",
 		// leaves a model, a folder and a link in its results folder, like a training run might
@@ -56,26 +55,25 @@ func testScript(n *Node, name string) string {
 	}[name]
 }
 
-// a one-file job that runs the named test script with input on stdin
-func testJob(t *testing.T, n *Node, name string, input json.RawMessage) (*task.Task, string) {
+// a one-file job that runs the named test script
+func testJob(t *testing.T, n *Node, name string) (*task.Task, string) {
 	t.Helper()
 	tk, src := senderJob(t, name, map[string]string{"run.sh": testScript(n, name)})
 	tk.Run = []string{"sh", "run.sh"}
-	tk.Input = input
 	return tk, src
 }
 
 // sends a job through the real handlePeer -> receiveTask -> takeJob path, files and all
-func sendTaskThroughHandlePeer(t *testing.T, n *Node, stableID, name string, input json.RawMessage) error {
+func sendTaskThroughHandlePeer(t *testing.T, n *Node, stableID, name string) error {
 	t.Helper()
-	_, err := sendTaskID(t, n, stableID, name, input)
+	_, err := sendTaskID(t, n, stableID, name)
 	return err
 }
 
 // same, but also returns the job's ID
-func sendTaskID(t *testing.T, n *Node, stableID, name string, input json.RawMessage) (string, error) {
+func sendTaskID(t *testing.T, n *Node, stableID, name string) (string, error) {
 	t.Helper()
-	tk, src := testJob(t, n, name, input)
+	tk, src := testJob(t, n, name)
 	return tk.ID, sendJob(t, n, stableID, tk, src, 0)
 }
 
@@ -97,7 +95,7 @@ func trust(t *testing.T, n *Node, stableID string) {
 func TestHandlePeerRefusesATaskWithNoACLEntry(t *testing.T) {
 	n, _ := nodeForTasks(t)
 
-	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop", nil)
+	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop")
 	var refused *task.RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Offer error = %v, want the receiver's refusal", err)
@@ -108,7 +106,7 @@ func TestHandlePeerRunsATaskForAnAllowedPeer(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop", nil); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
 		t.Fatalf("an allowed peer's task was refused: %v", err)
 	}
 }
@@ -118,21 +116,19 @@ func TestHandlePeerIgnoresTheClaimedNodeIDForTasks(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "claimed-id")
 
-	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop", nil) // hello says claimed-id, WhoIs says stranger
+	err := sendTaskThroughHandlePeer(t, n, "stranger", "noop") // hello says claimed-id, WhoIs says stranger
 	var refused *task.RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("Offer error = %v, want a refusal: the claimed NodeID was trusted", err)
 	}
 }
 
-// a task with no command, as an older "task send hello" sends, is refused before the verdict
+// a task with no command is refused before the verdict, and before accept claims the slot
 func TestHandlePeerRefusesATaskWithoutACommand(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
-	hello, err := task.New("hello", task.Requirements{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	hello := &task.Task{ID: "3f2b8c1e-9a4d-4c71-b2e5-7d1f0a6c9e38", Kind: "hello"}
+	var err error
 
 	sender, receiver := net.Pipe()
 	done := make(chan struct{})
@@ -140,25 +136,28 @@ func TestHandlePeerRefusesATaskWithoutACommand(t *testing.T) {
 		defer close(done)
 		n.handlePeer(peerWho("friend"), taskHello(), receiver)
 	}()
-	err = task.Offer(sender, hello)
+	err = task.WriteTask(sender, hello)
+	if err == nil {
+		err = task.ReadVerdict(sender)
+	}
 	sender.Close()
 	<-done
 
 	var refused *task.RefusedError
-	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "only runs jobs") {
-		t.Fatalf("Offer error = %v, want the jobs-only refusal", err)
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "run is empty") {
+		t.Fatalf("err = %v, want the run-is-empty refusal", err)
 	}
 	if !n.taskSlot.TryClaim() {
 		t.Error("a task without a command left the slot claimed")
 	}
 }
 
-// Input travels from the sender's job all the way to the process's stdin.
-func TestHandlePeerRunsTheTaskWithItsInput(t *testing.T) {
+// the job's own script really runs on the receiver
+func TestHandlePeerRunsTheJob(t *testing.T) {
 	n, marker := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "write", json.RawMessage(`{"x":1}`)); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "write"); err != nil {
 		t.Fatal(err)
 	}
 	n.runs.Wait()
@@ -167,8 +166,8 @@ func TestHandlePeerRunsTheTaskWithItsInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the task never ran: %v", err)
 	}
-	if string(got) != `{"x":1}` {
-		t.Errorf("run saw input %q, want %q", got, `{"x":1}`)
+	if string(got) != "ran" {
+		t.Errorf("marker = %q, want ran", got)
 	}
 }
 
@@ -178,11 +177,11 @@ func TestHandlePeerReleasesTheTaskSlotAfterTheRun(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop", nil); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
 		t.Fatalf("first task failed: %v", err)
 	}
 	n.runs.Wait()
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop", nil); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "noop"); err != nil {
 		t.Fatalf("second task after the first finished was refused: %v", err)
 	}
 }
@@ -192,10 +191,10 @@ func TestHandlePeerRefusesATaskWhileAnotherIsRunning(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep", nil); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
 		t.Fatalf("first task failed: %v", err)
 	}
-	err := sendTaskThroughHandlePeer(t, n, "friend", "noop", nil)
+	err := sendTaskThroughHandlePeer(t, n, "friend", "noop")
 	var refused *task.RefusedError
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "already running") {
 		t.Fatalf("Offer error = %v, want a busy refusal", err)
@@ -207,7 +206,7 @@ func TestHandlePeerFreesTheSlotWhenTheVerdictCannotBeSent(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	tk, _ := testJob(t, n, "noop", nil)
+	tk, _ := testJob(t, n, "noop")
 	sender, receiver := net.Pipe()
 
 	done := make(chan struct{})
@@ -235,7 +234,7 @@ func TestCloseStopsARunningTask(t *testing.T) {
 	n, _ := nodeForTasks(t)
 	trust(t, n, "friend")
 
-	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep", nil); err != nil {
+	if err := sendTaskThroughHandlePeer(t, n, "friend", "sleep"); err != nil {
 		t.Fatal(err)
 	}
 
