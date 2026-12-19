@@ -13,6 +13,7 @@ import (
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 
+	"github.com/edgegrid/edgegrid/internal/acl"
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/job"
@@ -85,7 +86,7 @@ func jobHello() discovery.Hello {
 
 func trust(t *testing.T, n *Node, stableID string) {
 	t.Helper()
-	if err := jobACL.set(n.cfg.DataDir, stableID, stableID, true); err != nil {
+	if err := acl.Jobs.Set(n.cfg.DataDir, stableID, stableID, true); err != nil {
 		t.Fatal(err)
 	}
 }

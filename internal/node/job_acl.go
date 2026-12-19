@@ -3,21 +3,9 @@ package node
 import (
 	"errors"
 	"log"
-	"path/filepath"
+
+	"github.com/edgegrid/edgegrid/internal/acl"
 )
-
-// the folder that says which peers may send this node jobs, laid out like acl, e.g. <DataDir>/acl-jobs/<StableID>
-// kept apart from the file ACL: a job runs the sender's own code here
-const jobACLDir = "acl-jobs"
-
-// the rule for peers with no file: "allow", or anything else, which means deny
-const jobACLDefaultFile = "acl-jobs.default"
-
-// who may send this node jobs
-var jobACL = aclKind{
-	dir:         jobACLDir,
-	defaultFile: jobACLDefaultFile,
-}
 
 // refuses a job from a peer the job ACL doesn't allow, with "this node is not accepting jobs from you"
 //
@@ -29,19 +17,13 @@ var jobACL = aclKind{
 func (a *Node) checkJobAccept(stableID, label string) error {
 	dataDir := a.cfg.DataDir
 
-	allowed := jobACL.defaultAllows(dataDir)
-	entry, found, err := jobACL.lookup(dataDir, stableID)
-	switch {
-	case err != nil:
-		// a file we can't read counts as deny
+	allowed, err := acl.Jobs.Allows(dataDir, stableID)
+	if err != nil {
 		log.Printf("job: refusing job from %s: acl lookup for %q: %v", label, stableID, err)
-		allowed = false
-	case found:
-		allowed = entry.Allow
 	}
 	if !allowed {
 		log.Printf("job: refused job from %s (%s) — a job runs their code here; to allow it, create %s with allow=true",
-			label, stableID, filepath.Join(dataDir, jobACLDir, stableID))
+			label, stableID, acl.Jobs.File(dataDir, stableID))
 		return errors.New("this node is not accepting jobs from you")
 	}
 	return nil

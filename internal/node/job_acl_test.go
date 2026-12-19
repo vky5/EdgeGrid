@@ -3,9 +3,9 @@ package node
 import (
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 
+	"github.com/edgegrid/edgegrid/internal/acl"
 	"github.com/edgegrid/edgegrid/internal/job"
 )
 
@@ -16,15 +16,15 @@ func TestCheckJobAccept(t *testing.T) {
 		ok    bool
 	}{
 		{"no file, no default", func(*testing.T, *Node) {}, false},
-		{"allowed", func(t *testing.T, n *Node) { mustSet(t, jobACL.set(n.cfg.DataDir, "peer1", "laptop", true)) }, true},
-		{"blocked", func(t *testing.T, n *Node) { mustSet(t, jobACL.set(n.cfg.DataDir, "peer1", "laptop", false)) }, false},
+		{"allowed", func(t *testing.T, n *Node) { mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "peer1", "laptop", true)) }, true},
+		{"blocked", func(t *testing.T, n *Node) { mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "peer1", "laptop", false)) }, false},
 		{"file trust doesn't count", func(t *testing.T, n *Node) { mustSet(t, n.SetTrust("peer1", "laptop", true)) }, false},
 		{"default allow", func(t *testing.T, n *Node) {
-			mustSet(t, os.WriteFile(filepath.Join(n.cfg.DataDir, jobACLDefaultFile), []byte("allow\n"), 0o600))
+			mustSet(t, os.WriteFile(acl.Jobs.DefaultFile(n.cfg.DataDir), []byte("allow\n"), 0o600))
 		}, true},
 		{"default allow, but this peer blocked", func(t *testing.T, n *Node) {
-			mustSet(t, os.WriteFile(filepath.Join(n.cfg.DataDir, jobACLDefaultFile), []byte("allow\n"), 0o600))
-			mustSet(t, jobACL.set(n.cfg.DataDir, "peer1", "laptop", false))
+			mustSet(t, os.WriteFile(acl.Jobs.DefaultFile(n.cfg.DataDir), []byte("allow\n"), 0o600))
+			mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "peer1", "laptop", false))
 		}, false},
 	}
 	for _, c := range cases {

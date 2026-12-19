@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/edgegrid/edgegrid/internal/acl"
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/job"
@@ -63,7 +64,7 @@ func TestJobSpaceIsCheckedOnlyForAllowedPeers(t *testing.T) {
 		t.Fatalf("stranger: err = %v, want the ACL refusal", err)
 	}
 
-	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+	mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "friend", "friend", true))
 	err = offerJob(t, n, "friend", "train")
 	if err == nil || !strings.Contains(err.Error(), "not enough free space") {
 		t.Fatalf("friend: err = %v, want the space refusal", err)
@@ -208,7 +209,7 @@ func assertJobCleanedUp(t *testing.T, n *Node, id string) {
 // the command reads a file it was sent and leaves a result file, like a training script
 func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 	n, _ := nodeForJobs(t)
-	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+	mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "friend", "friend", true))
 	tk, src := senderJob(t, "train-mnist", map[string]string{
 		"train.sh":   `cat data/x.txt; printf trained > "$EDGEGRID_OUTPUT_DIR/model.pt"; pwd > "$EDGEGRID_OUTPUT_DIR/where.txt"`,
 		"data/x.txt": "epoch 1 loss 0.21\n",
@@ -242,7 +243,7 @@ func TestAllowedJobRunsItsOwnCommandInItsFolder(t *testing.T) {
 
 func TestJobWhoseCommandFailsIsFailed(t *testing.T) {
 	n, _ := nodeForJobs(t)
-	mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+	mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "friend", "friend", true))
 	tk, src := senderJob(t, "train-mnist", map[string]string{"train.sh": "echo boom >&2; exit 3"})
 	tk.Run = []string{"sh", "train.sh"}
 
@@ -270,7 +271,7 @@ func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
 	}
 	for _, c := range cases {
 		n, _ := nodeForJobs(t)
-		mustSet(t, jobACL.set(n.cfg.DataDir, "friend", "friend", true))
+		mustSet(t, acl.Jobs.Set(n.cfg.DataDir, "friend", "friend", true))
 		tk, src := senderJob(t, "train-mnist", map[string]string{"data/x.bin": "data", "train.py": "print('hi')\n"})
 		c.tamper(src)
 
