@@ -19,6 +19,8 @@ import (
 //	alpha5-297b offers bravo...                     bravo answers
 //	not allowed in acl-tasks                        "this node is not accepting tasks from you"
 //	kind "resnet", not in tasks.json                "this node cannot run task kind \"resnet\""
+//	a job, not allowed in acl-jobs                  "this node is not accepting jobs from you"
+//	a job, allowed                                  "this node can't take jobs yet"; receiving and running them isn't built
 //	no database open                                "this node can't record results"
 //	another task still running                      "this node is already running a task"
 //	kind "hello", all fine                          yes; a "received" row is saved as running, then the run starts
@@ -45,6 +47,15 @@ func (a *Node) receiveTask(
 
 	var claimed *task.Task // set once accept has claimed the slot and recorded the row
 	accept := func(t *task.Task) error {
+		if t.IsJob() {
+			// a job's kind is only its name, so it is never looked up in tasks.json
+			if err := a.checkJobAccept(stableID, label); err != nil {
+				return err
+			}
+			// until this node can receive a job's files and run its command, so a job is never run as a tasks.json entry
+			log.Printf("task: refused job %q from %s: jobs aren't supported yet", t.Kind, label)
+			return errors.New("this node can't take jobs yet")
+		}
 		if err := a.checkTaskAccept(stableID, label); err != nil {
 			return err
 		}

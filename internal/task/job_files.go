@@ -41,7 +41,7 @@ func CheckJobPath(path string) error {
 		// SafeName changes anything risky, so a part that comes back different is refused
 		if part == "" || blob.SafeName(part) != part {
 			return fmt.Errorf("task: unsafe file path %q", path)
-			}
+		}
 	}
 	return nil
 }
