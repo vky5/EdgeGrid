@@ -20,6 +20,7 @@ import (
 //	not allowed in acl-tasks                        "this node is not accepting tasks from you"
 //	kind "resnet", not in tasks.json                "this node cannot run task kind \"resnet\""
 //	a job, not allowed in acl-jobs                  "this node is not accepting jobs from you"
+//	a job too big for this disk                     "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
 //	a job, allowed                                  "this node can't take jobs yet"; receiving and running them isn't built
 //	no database open                                "this node can't record results"
 //	another task still running                      "this node is already running a task"
@@ -50,6 +51,9 @@ func (a *Node) receiveTask(
 		if t.IsJob() {
 			// a job's kind is only its name, so it is never looked up in tasks.json
 			if err := a.checkJobAccept(stableID, label); err != nil {
+				return err
+			}
+			if err := a.checkJobSpace(label, t.Files); err != nil {
 				return err
 			}
 			// until this node can receive a job's files and run its command, so a job is never run as a tasks.json entry
