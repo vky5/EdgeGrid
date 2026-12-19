@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"strconv"
-	"time"
 
 	"log"
 
@@ -33,16 +30,8 @@ func (a *Node) DispatchJob(ctx context.Context, peers []discovery.Peer, t *job.J
 	var errs []error
 
 	for _, peer := range peers {
-		dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-		conn, err := a.Dial(dialCtx, "tcp", net.JoinHostPort(peer.IP.String(), strconv.Itoa(discovery.Port)))
-		cancel()
+		conn, err := a.Open(ctx, peer, discovery.IntentJob)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", peer.Hostname, err))
-			continue
-		}
-
-		if _, err := discovery.ExchangeAsDialer(conn, a.selfHello(discovery.IntentJob), 10*time.Second); err != nil {
-			conn.Close()
 			errs = append(errs, fmt.Errorf("%s: %w", peer.Hostname, err))
 			continue
 		}

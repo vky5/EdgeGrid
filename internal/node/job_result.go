@@ -9,7 +9,6 @@ import (
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/job"
-	"tailscale.com/client/tailscale/apitype"
 )
 
 // how long the ask and the answer may take, 10s; both messages are small
@@ -22,11 +21,8 @@ const resultFilesTimeout = blobSendTimeout
 
 // answers a peer asking how a job it sent us went, then sends the files it asks for
 // who is asking comes from Tailscale, and only the node that sent the job gets an answer
-func (a *Node) receiveResult(who *apitype.WhoIsResponse, conn net.Conn) {
-	var requester string
-	if who != nil && who.Node != nil {
-		requester = string(who.Node.StableID)
-	}
+func (a *Node) receiveResult(from From, conn net.Conn) {
+	requester := from.StableID
 	began := time.Now()
 	if err := conn.SetDeadline(began.Add(resultTimeout)); err != nil {
 		return

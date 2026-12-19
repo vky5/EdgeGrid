@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"strconv"
 	"time"
 
 	"github.com/edgegrid/edgegrid/internal/db"
@@ -90,17 +89,11 @@ func awaitResult(ctx context.Context, plan pollPlan, ask func(context.Context) (
 
 // asks a peer once how a job went: connect, say hello, ask, fetch any files, hang up
 func (a *Node) askResult(ctx context.Context, peer discovery.Peer, jobID string) (job.ResultResponse, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	defer cancel()
-	conn, err := a.Dial(dialCtx, "tcp", net.JoinHostPort(peer.IP.String(), strconv.Itoa(discovery.Port)))
+	conn, err := a.Open(ctx, peer, discovery.IntentResult)
 	if err != nil {
 		return job.ResultResponse{}, err
 	}
 	defer conn.Close()
-
-	if _, err := discovery.ExchangeAsDialer(conn, a.selfHello(discovery.IntentResult), 10*time.Second); err != nil {
-		return job.ResultResponse{}, err
-	}
 	return a.askOver(conn, jobID)
 }
 

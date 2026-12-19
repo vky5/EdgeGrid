@@ -12,8 +12,6 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
-	"github.com/edgegrid/edgegrid/internal/discovery"
-	"tailscale.com/client/tailscale/apitype"
 )
 
 // the longest any incoming transfer may run, 30 minutes, even while chunks keep arriving
@@ -21,22 +19,14 @@ const blobReceiveTimeout = 30 * time.Minute
 
 // saves a file a peer sends into the inbox, if this node allows it, e.g. ~/.edgegrid/<profile>/inbox/a.txt
 // every check happens before the verdict, so a refusal reaches the sender as a reason, not a dropped connection
-func (a *Node) receiveBlob(who *apitype.WhoIsResponse, hello discovery.Hello, conn net.Conn) {
+func (a *Node) receiveBlob(from From, conn net.Conn) {
 	began := time.Now()
 	if err := conn.SetDeadline(began.Add(verdictTimeout)); err != nil {
 		log.Printf("blob: set deadline: %v", err)
 		return
 	}
 
-	// who the peer is comes from Tailscale, never from the ID in its hello
-	var stableID, label string
-	if who != nil && who.Node != nil {
-		stableID = string(who.Node.StableID)
-		label = who.Node.ComputedName
-	}
-	if label == "" {
-		label = hello.NodeID
-	}
+	stableID, label := from.StableID, from.Name
 
 	dir := filepath.Join(a.cfg.DataDir, "inbox")
 	var dest string

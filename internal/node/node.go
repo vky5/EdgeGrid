@@ -61,6 +61,30 @@ type Node struct {
 
 	// the local database of transfers and jobs, nil if it never opened
 	history *db.Store
+
+	// what to run for each intent a peer connects with, set by Handle
+	handlers map[discovery.IntentType]Handler
+}
+
+// the profile's data folder, e.g. ~/.edgegrid/primary
+func (a *Node) DataDir() string { return a.cfg.DataDir }
+
+// the local database of transfers and jobs, or nil if it didn't open; features then skip recording
+func (a *Node) DB() *db.Store { return a.history }
+
+// a node that never joins the tailnet, only its folder and database; for tests of the features on top
+// Open and Start don't work on it
+func Local(dataDir string, store *db.Store) *Node {
+	n := &Node{cfg: &profile.Config{DataDir: dataDir}, history: store}
+	n.handleFeatures()
+	return n
+}
+
+// the handlers for files and jobs, until they move into their own packages
+func (a *Node) handleFeatures() {
+	a.Handle(discovery.IntentBlob, a.receiveBlob)
+	a.Handle(discovery.IntentJob, func(from From, conn net.Conn) { _ = a.receiveJob(from, conn) })
+	a.Handle(discovery.IntentResult, a.receiveResult)
 }
 
 // this node's Tailscale IPv4 address, e.g. 100.x.y.z, or "" if tsnet is not running
@@ -165,7 +189,7 @@ func New(ctx context.Context, cfg *profile.Config, onProgress func(string)) (*No
 
 	runCtx, stopRuns := context.WithCancel(context.Background())
 	started = true
-	return &Node{
+	n := &Node{
 		lock:        lock,
 		cfg:         cfg,
 		tsnetServer: ts,
@@ -174,7 +198,9 @@ func New(ctx context.Context, cfg *profile.Config, onProgress func(string)) (*No
 		history:     history,
 		runCtx:      runCtx,
 		stopRuns:    stopRuns,
-	}, nil
+	}
+	n.handleFeatures()
+	return n, nil
 }
 
 func (a *Node) Start(ctx context.Context) error {
@@ -208,7 +234,7 @@ func (a *Node) Start(ctx context.Context) error {
 			continue
 		}
 		go func(p discovery.Peer) {
-			if err := a.dialAndGreet(ctx, p, a.selfHello(discovery.IntentHello)); err != nil {
+			if err := a.dialAndGreet(ctx, p); err != nil {
 				log.Printf("discovery: dial %s: %v", p.Hostname, err)
 			}
 		}(p)

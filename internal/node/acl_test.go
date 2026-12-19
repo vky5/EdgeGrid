@@ -14,7 +14,7 @@ func nodeWithDir(t *testing.T) *Node {
 	t.Helper()
 	// Policy tests shouldn't depend on how full the machine running them is.
 	withFreeSpace(t, 1<<60)
-	return &Node{cfg: &profile.Config{DataDir: t.TempDir()}}
+	return Local(t.TempDir(), nil)
 }
 
 func manifestOf(size int64) *blob.Manifest {

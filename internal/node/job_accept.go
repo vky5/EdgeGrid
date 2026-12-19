@@ -7,10 +7,8 @@ import (
 	"os"
 
 	"github.com/edgegrid/edgegrid/internal/db"
-	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/executor"
 	"github.com/edgegrid/edgegrid/internal/job"
-	"tailscale.com/client/tailscale/apitype"
 )
 
 // takes a job from a peer if allowed, runs it in the background, and saves the result for the sender to ask for
@@ -29,20 +27,8 @@ import (
 //	sh train.sh exits 3                               failed, "[sh train.sh]: exit status 3 (stderr: \"boom\\n\")"
 //	still running when the node shuts down            lost, "[sleep 30]: signal: killed (stderr: \"\")"
 //	sender hangs up before hearing yes                failed, "verdict not delivered", and nothing runs
-func (a *Node) receiveJob(
-	who *apitype.WhoIsResponse,
-	hello discovery.Hello,
-	conn net.Conn,
-) error {
-	// who the peer is comes from Tailscale, never from the ID in its hello
-	var stableID, label string
-	if who != nil && who.Node != nil {
-		stableID = string(who.Node.StableID)
-		label = who.Node.ComputedName
-	}
-	if label == "" {
-		label = hello.NodeID
-	}
+func (a *Node) receiveJob(from From, conn net.Conn) error {
+	stableID, label := from.StableID, from.Name
 
 	var claimed *job.Job // set once accept has claimed the slot and recorded the row
 	accept := func(t *job.Job) error {

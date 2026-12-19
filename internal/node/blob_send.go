@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/edgegrid/edgegrid/internal/blob"
@@ -40,17 +38,11 @@ func (a *Node) SendBlob(ctx context.Context, peer discovery.Peer, path string, m
 		return err
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	defer cancel()
-	conn, err := a.Dial(dialCtx, "tcp", net.JoinHostPort(peer.IP.String(), strconv.Itoa(discovery.Port)))
+	conn, err := a.Open(ctx, peer, discovery.IntentBlob)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-
-	if _, err := discovery.ExchangeAsDialer(conn, a.selfHello(discovery.IntentBlob), 10*time.Second); err != nil {
-		return err
-	}
 
 	began := time.Now()
 	if err := conn.SetDeadline(began.Add(verdictTimeout)); err != nil {
