@@ -135,3 +135,52 @@ func (a *Node) takeJob(conn net.Conn, t *task.Task, label string) {
 	log.Printf("task: job %q (%s) from %s: %d file(s) arrived", t.ID, t.Kind, label, len(t.Files))
 	a.finishTask(t, db.TaskFailed, nil, "running jobs isn't built yet", nil)
 }
+
+// the sender's half after the yes: reads which files the peer wants and sends each from dir
+// each file is checked against the offer again first, so a file saved after listing is caught here with a clear reason
+//
+//	want [train.py data/x.bin]                     → both sent, nil
+//	train.py edited after ListJobFiles             → "train.py changed after it was listed; send again"
+//	data/x.bin replaced by a link after listing    → "data/x.bin is no longer a plain file"
+//	peer refuses or drops a file                   → that error
+func (a *Node) sendJobFiles(conn net.Conn, t *task.Task, dir, peerName string) error {
+	began := time.Now()
+	refreshDeadline(conn, began, idleTimeout, jobFilesTimeout)
+	defer conn.SetDeadline(time.Time{}) //nolint:errcheck // best-effort clear
+
+	want, err := task.ReadJobWant(conn, t.Files)
+	if err != nil {
+		return err
+	}
+	byPath := make(map[string]task.JobFile, len(t.Files))
+	var total int64
+	for _, f := range t.Files {
+		byPath[f.Path] = f
+	}
+	for _, p := range want {
+		total += byPath[p].Size
+	}
+	log.Printf("task: job %q: sending %d file(s), %s, to %s", t.ID, len(want), formatBytes(uint64(total)), peerName)
+	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, jobFilesTimeout) }
+
+	for _, p := range want {
+		listed := byPath[p]
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		if fi, err := os.Lstat(full); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		} else if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%s is no longer a plain file", p)
+		}
+		m, err := blob.BuildManifest(full, "application/octet-stream", 0)
+		if err != nil {
+			return err
+		}
+		if m.Size != listed.Size || m.SHA256 != listed.SHA256 {
+			return fmt.Errorf("%s changed after it was listed; send again", p)
+		}
+		if err := blob.Send(conn, full, m, progress); err != nil {
+			return fmt.Errorf("send %s: %w", p, err)
+		}
+	}
+	return nil
+}

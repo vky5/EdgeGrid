@@ -260,6 +260,7 @@ func stripFlag(args []string, flag string) []string {
 }
 
 // runs `edgegrid task send <kind> [input-json]`, e.g. edgegrid task send hello
+// or `edgegrid task send --dir <folder> [--kind name] -- <command...>` for a job that brings its own files
 func runTask(args []string) {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: edgegrid task <send>")
@@ -269,7 +270,12 @@ func runTask(args []string) {
 	case "send":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: edgegrid task send <kind> [input-json]")
+			fmt.Fprintln(os.Stderr, "       edgegrid task send --dir <folder> [--kind name] -- <command...>")
 			os.Exit(1)
+		}
+		if strings.HasPrefix(args[1], "-") {
+			runJobSend(args[1:])
+			return
 		}
 		var input json.RawMessage
 		if len(args) > 2 {
@@ -279,11 +285,47 @@ func runTask(args []string) {
 			}
 			input = json.RawMessage(args[2])
 		}
-		runTaskSend(args[1], input)
+		t, err := task.New(args[1], task.Requirements{})
+		if err != nil {
+			log.Fatalf("building task: %v", err)
+		}
+		t.Input = input
+		runTaskSend(t, "")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown task subcommand %q\n", args[0])
 		os.Exit(1)
 	}
+}
+
+// reads `task send --dir ...`, lists the folder and sends it as a job
+//
+//	$ edgegrid task send --dir ./mnist-job --kind train-mnist -- python train.py
+//	dispatching job a7d40e19-… (train-mnist, 7 file(s), 52.5 MiB) to 1 peer(s)...
+//	accepted by bravo, waiting for the result (Ctrl+C stops waiting, not the task)
+//
+//	$ edgegrid task send --dir ./mnist-job -- python train.py   // train.py saved again mid-upload, exits 1
+//	dispatch failed: upload to bravo broke: train.py changed after it was listed; send again
+func runJobSend(args []string) {
+	j, err := parseJobArgs(args)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\nusage: edgegrid task send --dir <folder> [--kind name] -- <command...>\n", err)
+		os.Exit(1)
+	}
+	files, err := task.ListJobFiles(j.dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "reading %s: %v\n", j.dir, err)
+		os.Exit(1)
+	}
+	t, err := task.New(j.kind, task.Requirements{})
+	if err != nil {
+		log.Fatalf("building task: %v", err)
+	}
+	t.Run, t.Files = j.run, files
+	if err := t.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+	runTaskSend(t, j.dir)
 }
 
 // offers a task to the online peers until one takes it, then waits for that one result, for trying it by hand
@@ -301,7 +343,7 @@ func runTask(args []string) {
 //	$ edgegrid task send resnet             // nobody has it in tasks.json, exits 1
 //	dispatch failed: bravo: peer refused the transfer: this node cannot run task kind "resnet"
 //	no peer accepted the task
-func runTaskSend(kind string, input json.RawMessage) {
+func runTaskSend(t *task.Task, jobDir string) {
 	cfg := node.LoadConfig()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -335,14 +377,19 @@ func runTaskSend(kind string, input json.RawMessage) {
 		return
 	}
 
-	t, err := task.New(kind, task.Requirements{})
-	if err != nil {
-		log.Fatalf("building task: %v", err)
+	var peer discovery.Peer
+	if t.IsJob() {
+		var total int64
+		for _, f := range t.Files {
+			total += f.Size
+		}
+		fmt.Printf("dispatching job %s (%s, %d file(s), %.1f MiB) to %d peer(s)...\n",
+			t.ID, t.Kind, len(t.Files), float64(total)/(1<<20), len(online))
+		peer, err = nodeAgent.DispatchJob(ctx, online, t, jobDir)
+	} else {
+		fmt.Printf("dispatching task %s (%s) to %d peer(s)...\n", t.ID, t.Kind, len(online))
+		peer, err = nodeAgent.DispatchTask(ctx, online, t)
 	}
-	t.Input = input
-
-	fmt.Printf("dispatching task %s (%s) to %d peer(s)...\n", t.ID, kind, len(online))
-	peer, err := nodeAgent.DispatchTask(ctx, online, t)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch failed: %v\n", err)
 		os.Exit(1)

@@ -249,3 +249,63 @@ func TestJobWhoseFilesDontArriveIsFailed(t *testing.T) {
 		assertJobCleanedUp(t, n, tk.ID)
 	}
 }
+
+// A's sendJobFiles against B's receiveJobFiles, both real
+func pipeJob(t *testing.T, tk *task.Task, src string) (sendErr, recvErr error, dest string) {
+	t.Helper()
+	a, b := nodeWithDir(t), nodeWithDir(t)
+	dest, err := jobDirFor(b.cfg.DataDir, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aConn, bConn := net.Pipe()
+	errc := make(chan error, 1)
+	go func() {
+		err := b.receiveJobFiles(bConn, tk, dest)
+		bConn.Close() // B hangs up on failure, as handlePeer does
+		errc <- err
+	}()
+	sendErr = a.sendJobFiles(aConn, tk, src, "bravo")
+	aConn.Close()
+	return sendErr, <-errc, dest
+}
+
+func TestSendJobFilesReachesTheReceiver(t *testing.T) {
+	tk, src := senderJob(t, "train-mnist", map[string]string{
+		"train.py":                    "print('hi')\n",
+		"data/MNIST/raw/train-labels": strings.Repeat("7", 5000),
+	})
+	sendErr, recvErr, dest := pipeJob(t, tk, src)
+	if sendErr != nil || recvErr != nil {
+		t.Fatalf("send %v, receive %v", sendErr, recvErr)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "data", "MNIST", "raw", "train-labels"))
+	if err != nil || len(got) != 5000 {
+		t.Errorf("train-labels = %d bytes, %v", len(got), err)
+	}
+}
+
+func TestSendJobFilesSaysWhichFileChanged(t *testing.T) {
+	tk, src := senderJob(t, "train-mnist", map[string]string{"train.py": "print('hi')\n"})
+	os.WriteFile(filepath.Join(src, "train.py"), []byte("print('edited')\n"), 0o600)
+
+	sendErr, recvErr, _ := pipeJob(t, tk, src)
+	if sendErr == nil || sendErr.Error() != "train.py changed after it was listed; send again" {
+		t.Errorf("send err = %v", sendErr)
+	}
+	if recvErr == nil {
+		t.Error("the receiver finished without the file")
+	}
+}
+
+func TestDispatchRefusesTheWrongKindOfTask(t *testing.T) {
+	n := nodeWithDir(t)
+	tk, src := senderJob(t, "train-mnist", map[string]string{"train.py": "x"})
+	if _, err := n.DispatchTask(t.Context(), nil, tk); err == nil || !strings.Contains(err.Error(), "use DispatchJob") {
+		t.Errorf("DispatchTask(job) err = %v", err)
+	}
+	hello, _ := task.New("hello", task.Requirements{})
+	if _, err := n.DispatchJob(t.Context(), nil, hello, src); err == nil || !strings.Contains(err.Error(), "not a job") {
+		t.Errorf("DispatchJob(hello) err = %v", err)
+	}
+}
