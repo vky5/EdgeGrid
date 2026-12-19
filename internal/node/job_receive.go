@@ -12,6 +12,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
+	"github.com/edgegrid/edgegrid/internal/disk"
 	"github.com/edgegrid/edgegrid/internal/job"
 )
 
@@ -45,7 +46,7 @@ func (a *Node) checkJobSpace(label string, files []job.File) error {
 		log.Printf("job: runs folder %s: %v", dir, err)
 		return errors.New("this node could not store the job's files")
 	}
-	if err := checkFreeSpace(dir, total); err != nil {
+	if err := disk.CheckRoom(dir, total); err != nil {
 		log.Printf("job: refused job from %s: %v", label, err)
 		return err
 	}
@@ -168,7 +169,7 @@ func (a *Node) sendJobFiles(conn net.Conn, t *job.Job, dir, peerName string) err
 	for _, p := range want {
 		total += byPath[p].Size
 	}
-	log.Printf("job: %q: sending %d file(s), %s, to %s", t.ID, len(want), formatBytes(uint64(total)), peerName)
+	log.Printf("job: %q: sending %d file(s), %s, to %s", t.ID, len(want), disk.FormatBytes(uint64(total)), peerName)
 	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, jobFilesTimeout) }
 
 	for _, p := range want {

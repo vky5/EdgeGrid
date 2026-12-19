@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/edgegrid/edgegrid/internal/blob"
+	"github.com/edgegrid/edgegrid/internal/disk"
 )
 
 // one file of a job, as listed in the offer
@@ -165,31 +165,15 @@ func ListFiles(dir string) ([]File, error) {
 		if err := CheckPath(rel); err != nil {
 			return err
 		}
-		f, err := hashFile(path)
+		size, sha, err := disk.HashFile(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("job: %w", err)
 		}
-		f.Path = rel
-		files = append(files, f)
+		files = append(files, File{Path: rel, Size: size, SHA256: sha})
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return files, nil
-}
-
-// reads a file once for its size and sha256
-func hashFile(path string) (File, error) {
-	fh, err := os.Open(path)
-	if err != nil {
-		return File{}, fmt.Errorf("job: hash %s: %w", filepath.Base(path), err)
-	}
-	defer fh.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, fh)
-	if err != nil {
-		return File{}, fmt.Errorf("job: hash %s: %w", filepath.Base(path), err)
-	}
-	return File{Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
 }

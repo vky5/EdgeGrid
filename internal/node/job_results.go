@@ -1,11 +1,8 @@
 package node
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
@@ -14,6 +11,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/blob"
 	"github.com/edgegrid/edgegrid/internal/db"
+	"github.com/edgegrid/edgegrid/internal/disk"
 	"github.com/edgegrid/edgegrid/internal/job"
 )
 
@@ -59,29 +57,13 @@ func listResultFiles(jobID, dir string) ([]db.JobFile, error) {
 			log.Printf("job: %s: skipping %q, the sender couldn't save that name", jobID, e.Name())
 			continue
 		}
-		f, err := hashFile(filepath.Join(dir, e.Name()))
+		size, sha, err := disk.HashFile(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
-		f.Name = e.Name()
-		files = append(files, f)
+		files = append(files, db.JobFile{Name: e.Name(), Size: size, SHA256: sha})
 	}
 	return files, nil
-}
-
-// reads a file once for its size and sha256
-func hashFile(path string) (db.JobFile, error) {
-	fh, err := os.Open(path)
-	if err != nil {
-		return db.JobFile{}, fmt.Errorf("hash %s: %w", filepath.Base(path), err)
-	}
-	defer fh.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, fh)
-	if err != nil {
-		return db.JobFile{}, fmt.Errorf("hash %s: %w", filepath.Base(path), err)
-	}
-	return db.JobFile{Size: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
 // deletes job rows older than a week, and the results folders of jobs this node ran for others
@@ -160,35 +142,21 @@ func (a *Node) fetchResultFiles(conn net.Conn, began time.Time, jobID string, fi
 	var want []string
 	var need int64
 	for _, f := range files {
-		if have, err := hashFile(filepath.Join(dir, f.Name)); err == nil && have.Size == f.Size && have.SHA256 == f.SHA256 {
+		if size, sha, err := disk.HashFile(filepath.Join(dir, f.Name)); err == nil && size == f.Size && sha == f.SHA256 {
 			continue
 		}
 		want = append(want, f.Name)
 		need += f.Size
 	}
 	if len(want) > 0 {
-		if err := checkFreeSpace(dir, need); err != nil {
+		if err := disk.CheckRoom(dir, need); err != nil {
 			return err
 		}
-		log.Printf("job: %s: fetching %d file(s), %s, into %s", jobID, len(want), formatBytes(uint64(need)), dir)
+		log.Printf("job: %s: fetching %d file(s), %s, into %s", jobID, len(want), disk.FormatBytes(uint64(need)), dir)
 	}
 
 	// the 10s for the answer is over; now 60s with nothing moving, 30 minutes at most
 	refreshDeadline(conn, began, idleTimeout, resultFilesTimeout)
 	progress := func(blob.Progress) { refreshDeadline(conn, began, idleTimeout, resultFilesTimeout) }
 	return job.FetchResultFiles(conn, files, want, dir, progress)
-}
-
-// refuses a download that won't fit with 256 MB to spare; if free space can't be read it goes ahead
-func checkFreeSpace(dir string, size int64) error {
-	free, err := freeBytesFunc(dir)
-	if err != nil {
-		log.Printf("job: could not read free space in %s, not checking: %v", dir, err)
-		return nil
-	}
-	if need := uint64(size) + spaceHeadroom; free < need {
-		return fmt.Errorf("not enough free space: need %s (files %s plus %s spare), have %s",
-			formatBytes(need), formatBytes(uint64(size)), formatBytes(spaceHeadroom), formatBytes(free))
-	}
-	return nil
 }

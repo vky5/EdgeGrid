@@ -1,6 +1,6 @@
 //go:build windows
 
-package node
+package disk
 
 import "golang.org/x/sys/windows"
 
