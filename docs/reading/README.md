@@ -24,7 +24,7 @@ Read in this order. Each one leans on the one before.
 | Length-prefixed frames | `WriteManifest` / `ReadManifest` — [`wire.go`](../../internal/blob/wire.go); `WriteChunk` / `ReadChunk` — [`chunk.go`](../../internal/blob/chunk.go) |
 | Exactly-N-bytes reads | `io.ReadFull` in every `Read*` function above |
 | Backpressure | nothing — it isn't in the code, which is the point of #3 |
-| The deadlines that bound a wait | `blobSendTimeout` — [`blob_send.go`](../../internal/node/blob_send.go); `blobReceiveTimeout` — [`blob_receive.go`](../../internal/node/blob_receive.go) |
+| The deadlines that bound a wait | `MaxTransferTime` and `IdleTimeout` — [`transfers.go`](../../internal/blob/transfers.go) |
 
 ## A note on confidence
 

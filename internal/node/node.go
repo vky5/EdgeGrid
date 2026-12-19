@@ -1,5 +1,5 @@
-// Package node is one EdgeGrid node: it joins the tailnet, talks to peers,
-// and sends and receives files and jobs.
+// Package node is one EdgeGrid node: it joins the tailnet, holds the profile's database,
+// and hands each peer connection to the feature registered for it with Handle, e.g. blob or job.
 package node
 
 import (
@@ -40,7 +40,7 @@ func NewWithLogging(
 	return nodeAgent, closeLog, nil
 }
 
-// one running EdgeGrid node: its tailnet connection, database and job runner
+// one running EdgeGrid node: its tailnet connection, database and the handlers features registered
 type Node struct {
 	cfg         *profile.Config
 	tsnetServer *tsnet.Server
@@ -49,16 +49,6 @@ type Node struct {
 
 	closeOnce sync.Once
 	lock      *profile.Lock // this profile's lock, held until Close
-	transfers registry
-	jobSlot   JobSlot
-	// job IDs whose result files are downloading right now, so two goroutines never fetch the same job
-	// the two ways that can happen are written out on fetchResultFiles
-	fetching sync.Map
-
-	runCtx   context.Context // cancelled by Close, which kills any running job
-	stopRuns context.CancelFunc
-	runs     sync.WaitGroup // Close waits on this so no job outlives the node
-
 	// the local database of transfers and jobs, nil if it never opened
 	history *db.Store
 
@@ -75,16 +65,7 @@ func (a *Node) DB() *db.Store { return a.history }
 // a node that never joins the tailnet, only its folder and database; for tests of the features on top
 // Open and Start don't work on it
 func Local(dataDir string, store *db.Store) *Node {
-	n := &Node{cfg: &profile.Config{DataDir: dataDir}, history: store}
-	n.handleFeatures()
-	return n
-}
-
-// the handlers for files and jobs, until they move into their own packages
-func (a *Node) handleFeatures() {
-	a.Handle(discovery.IntentBlob, a.receiveBlob)
-	a.Handle(discovery.IntentJob, func(from From, conn net.Conn) { _ = a.receiveJob(from, conn) })
-	a.Handle(discovery.IntentResult, a.receiveResult)
+	return &Node{cfg: &profile.Config{DataDir: dataDir}, history: store}
 }
 
 // this node's Tailscale IPv4 address, e.g. 100.x.y.z, or "" if tsnet is not running
@@ -187,20 +168,15 @@ func New(ctx context.Context, cfg *profile.Config, onProgress func(string)) (*No
 		}
 	}
 
-	runCtx, stopRuns := context.WithCancel(context.Background())
 	started = true
-	n := &Node{
+	return &Node{
 		lock:        lock,
 		cfg:         cfg,
 		tsnetServer: ts,
 		tailscaleIP: ip4.String(),
 		nodeID:      ident.NodeID,
 		history:     history,
-		runCtx:      runCtx,
-		stopRuns:    stopRuns,
-	}
-	n.handleFeatures()
-	return n, nil
+	}, nil
 }
 
 func (a *Node) Start(ctx context.Context) error {
@@ -240,20 +216,16 @@ func (a *Node) Start(ctx context.Context) error {
 		}(p)
 	}
 
-	a.startJobChecks(ctx)
-
 	log.Println("starting EdgeGrid services")
 	<-ctx.Done()
 	return nil
 }
 
 // shuts the node down; calling it again does nothing
-// so the background runner and the caller's defer can both call it
+// so the background runner and the caller's defer can both call it; close a job.Runner first
 func (a *Node) Close() {
 	a.closeOnce.Do(func() {
 		log.Println("shutting down EdgeGrid services")
-		a.stopRuns()
-		a.runs.Wait()
 		if a.tsnetServer != nil {
 			if err := a.tsnetServer.Close(); err != nil {
 				log.Printf("closing tsnet server: %v", err)

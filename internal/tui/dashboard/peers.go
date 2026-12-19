@@ -36,7 +36,7 @@ const (
 	peersSending
 )
 
-// sends a file to a peer, e.g. node.Node.SendBlob; declared here so the TUI doesn't import node
+// sends a file to a peer, e.g. blob.Files.Send; declared here so the TUI doesn't import node
 // m is the manifest already built for the preview, so the file isn't hashed twice
 type SendFunc func(ctx context.Context, peer discovery.Peer, path string, m *blob.Manifest) error
 

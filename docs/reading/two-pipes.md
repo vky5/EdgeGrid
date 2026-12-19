@@ -118,7 +118,7 @@ gone".
 
 ## How this breaks
 
-- **The verdict wait shares the transfer's deadline.** `SendBlob` sets one
+- **The verdict wait shares the transfer's deadline.** `Files.Send` sets one
   30-minute deadline before calling `Send`, so a receiver that accepts the
   connection, reads the manifest and then goes silent leaves the sender
   parked in `ReadVerdict` for up to 30 minutes. Deciding accept-or-refuse

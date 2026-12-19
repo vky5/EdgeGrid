@@ -8,7 +8,7 @@
 //	  │ Start()                              │ Start()
 //	  │ Snapshot() — who's online            │ server.Serve() — accepting
 //	  │                                      │
-//	  │ dialAndGreet() / SendBlob()          │
+//	  │ dialAndGreet() / Open()              │
 //	  │── Dial() ───────────────────────────>│ handle()
 //	  │                                      │ IdentifyPeer() — WhoIs
 //	  │                                      │
@@ -16,7 +16,7 @@
 //	  │<──────────────────── hello {reply} ──│
 //	  │                                      │
 //	  │                                      │ OnPeer → handlePeer()
-//	  │                                      │ switch hello.Intent
+//	  │                                      │ handlers[hello.Intent], set by Handle
 //	  │                                      │
 //	  │                       intent=hello:  │   close
 //	  │                       intent=blob:   │   keep reading ↓

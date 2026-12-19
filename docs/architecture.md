@@ -36,26 +36,30 @@ us that for free:
 ## Component map
 
 ```
-cmd/edgegrid/            entry point — up | dashboard | logs | profile
-internal/node/           tsnet lifecycle, config, identity, profiles, token files
-internal/tailscaleapi/   OAuth client: mint/revoke tailnet auth keys
+cmd/edgegrid/            entry point — up | dashboard | logs | profile | job send; wires node, blob and job together
+internal/profile/        data folders, app.json, the profile lock, config, log file, saved values
+internal/disk/           free space, file hashes, readable sizes
+internal/acl/            per-peer allow files: acl/ for files, acl-jobs/ for jobs
+internal/db/             SQLite: transfers (written by blob) and jobs (written by job)
 internal/discovery/      membership snapshot, listener, hello exchange over the tailnet
+internal/node/           tsnet lifecycle, identity, routes each peer connection to the feature registered for its intent
+internal/blob/           the file feature: chunked, hashed transfer, inbox, who may send files
+internal/job/            the job feature: offer, files, run, result, checking on sent jobs
+internal/job/wire/       a job's bytes on the connection: offer, file list, want list, result
+internal/tailscaleapi/   OAuth client: mint/revoke tailnet auth keys
 internal/sysstat/        CPU/memory load, one build-tagged file per OS
-internal/blob/           chunked, hashed transfer of large opaque payloads
 internal/tui/            welcome screen, boot progress, dashboard (bubbletea)
-internal/job/            job offer, file list and result wire format
-internal/executor/       runs a job's command as a plain process
 ```
+
+A package imports only packages above it in this list (tui aside). `node` imports no feature: `blob` and `job` call `node.Handle` for their intents and `node.Open` to reach a peer.
 
 `internal/discovery` is built and merged: nodes find each other and exchange
 identity on connect ([`peer-discovery.md`](peer-discovery.md)).
 `internal/blob` transfers files between nodes today: manifest, chunk
 framing, verified receive, and live progress in both directions
 ([`blob-transfer.md`](blob-transfer.md)). Resume, retry and a request
-protocol are not built. It sits deliberately *beside*
-`executor` rather than inside it: `executor` knows about files on disk,
-`blob` only knows how to move bytes, so anything else that later needs to
-move a large payload doesn't have to pretend to be an artifact first.
+protocol are not built. `job` moves its files and results with `blob`'s
+framing rather than its own.
 
 ## Process shape (ASCII)
 
