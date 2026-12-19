@@ -1,4 +1,4 @@
-package node
+package profile
 
 import (
 	"errors"
@@ -14,13 +14,13 @@ import (
 const lockFileName = "edgegrid.lock"
 
 // another EdgeGrid is already running on the same profile
-var ErrProfileInUse = errors.New("profile already in use")
+var ErrInUse = errors.New("profile already in use")
 
 // the operating system said someone else holds the lock
 var errLocked = errors.New("locked by another process")
 
 // a held lock on one profile's folder; let go of it with release
-type profileLock struct {
+type Lock struct {
 	f *os.File
 }
 
@@ -31,7 +31,7 @@ type profileLock struct {
 //	`edgegrid up` on 2nd-cluster            its own lock file, runs alongside
 //	second `edgegrid up` on test-cluster    refused: "profile already in use: ~/.edgegrid/test-cluster
 //	                                        is used by another EdgeGrid (pid 4242); stop it or use another profile"
-func lockProfile(dataDir string) (*profileLock, error) {
+func TakeLock(dataDir string) (*Lock, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("lock profile: %w", err)
 	}
@@ -44,7 +44,7 @@ func lockProfile(dataDir string) (*profileLock, error) {
 		f.Close()
 		if errors.Is(err, errLocked) {
 			return nil, fmt.Errorf("%w: %s is used by another EdgeGrid (pid %s); stop it or use another profile",
-				ErrProfileInUse, dataDir, lockHolder(path))
+				ErrInUse, dataDir, lockHolder(path))
 		}
 		return nil, fmt.Errorf("lock profile %s: %w", dataDir, err)
 	}
@@ -52,11 +52,11 @@ func lockProfile(dataDir string) (*profileLock, error) {
 	if err := f.Truncate(0); err == nil {
 		f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
 	}
-	return &profileLock{f: f}, nil
+	return &Lock{f: f}, nil
 }
 
 // lets go of the lock so another EdgeGrid can use the profile; safe to call twice
-func (l *profileLock) release() {
+func (l *Lock) Release() {
 	if l == nil || l.f == nil {
 		return
 	}

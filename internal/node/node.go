@@ -13,6 +13,7 @@ import (
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"tailscale.com/client/local"
 	"tailscale.com/tsnet"
 )
@@ -22,11 +23,11 @@ const historyFile = "edgegrid.db"
 
 func NewWithLogging(
 	ctx context.Context,
-	cfg *Config,
+	cfg *profile.Config,
 	onProgress func(string),
 	tuiMode bool,
 ) (*Node, func() error, error) {
-	closeLog, err := SetupLog(cfg.DataDir, tuiMode)
+	closeLog, err := profile.SetupLog(cfg.DataDir, tuiMode)
 	if err != nil {
 		log.Printf("warning: could not open log file, logging to stdout only: %v", err)
 		closeLog = func() error { return nil }
@@ -41,13 +42,13 @@ func NewWithLogging(
 
 // one running EdgeGrid node: its tailnet connection, database and job runner
 type Node struct {
-	cfg         *Config
+	cfg         *profile.Config
 	tsnetServer *tsnet.Server
 	tailscaleIP string
 	nodeID      string
 
 	closeOnce sync.Once
-	lock      *profileLock // this profile's lock, held until Close
+	lock      *profile.Lock // this profile's lock, held until Close
 	transfers registry
 	jobSlot   JobSlot
 	// job IDs whose result files are downloading right now, so two goroutines never fetch the same job
@@ -94,17 +95,17 @@ func (a *Node) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 const dialTimeout = 15 * time.Second
 
 // joins the tailnet and builds the Node
-func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, error) {
+func New(ctx context.Context, cfg *profile.Config, onProgress func(string)) (*Node, error) {
 	// one EdgeGrid per profile, taken before anything touches the profile's folder
 	// so a second one can't share its Tailscale identity or mark its running jobs lost
-	lock, err := lockProfile(cfg.DataDir)
+	lock, err := profile.TakeLock(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	started := false
 	defer func() {
 		if !started {
-			lock.release()
+			lock.Release()
 		}
 	}()
 
@@ -136,7 +137,7 @@ func New(ctx context.Context, cfg *Config, onProgress func(string)) (*Node, erro
 
 	// Persist tailscale IP for this node
 	if ip4.IsValid() {
-		if err := SaveToken(cfg.DataDir, "tailscale.ip", ip4.String()); err != nil {
+		if err := profile.SaveToken(cfg.DataDir, "tailscale.ip", ip4.String()); err != nil {
 			log.Printf("warning: could not save tailscale ip: %v", err)
 		}
 	}
@@ -237,6 +238,6 @@ func (a *Node) Close() {
 				log.Printf("closing history database: %v", err)
 			}
 		}
-		a.lock.release() // last, once nothing uses the profile's folder any more
+		a.lock.Release() // last, once nothing uses the profile's folder any more
 	})
 }

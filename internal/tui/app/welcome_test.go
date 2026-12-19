@@ -1,19 +1,20 @@
 package app
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/edgegrid/edgegrid/internal/node"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tailscaleapi"
 )
 
 func TestSettingsRoundTripEnablesTokensTab(t *testing.T) {
-	t.Setenv("HOME", t.TempDir()) // ProfileRoot() -> $HOME/.edgegrid
-	if err := node.UseProfile("worker-1"); err != nil {
-		t.Fatalf("UseProfile: %v", err)
+	t.Setenv("HOME", t.TempDir()) // profile.Root() -> $HOME/.edgegrid
+	if err := profile.Use("worker-1"); err != nil {
+		t.Fatalf("profile.Use: %v", err)
 	}
 	dir := profileDataDir("worker-1")
 
@@ -142,7 +143,7 @@ func TestExtractLoginURL(t *testing.T) {
 // tsnet/tailscaled.state isn't enough: it's there even after a failed login
 func TestProfileHasJoinedUsesTailscaleIPNotTsnetState(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := node.UseProfile("p1"); err != nil {
+	if err := profile.Use("p1"); err != nil {
 		t.Fatal(err)
 	}
 	dir := profileDataDir("p1")
@@ -154,14 +155,14 @@ func TestProfileHasJoinedUsesTailscaleIPNotTsnetState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "tsnet"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := node.SaveToken(filepath.Join(dir, "tsnet"), "tailscaled.state", "{}"); err != nil {
+	if err := profile.SaveToken(filepath.Join(dir, "tsnet"), "tailscaled.state", "{}"); err != nil {
 		t.Fatal(err)
 	}
 	if profileHasJoined("p1") {
 		t.Error("tsnet state alone should not count as joined")
 	}
 
-	if err := node.SaveToken(dir, "tailscale.ip", "100.92.16.79"); err != nil {
+	if err := profile.SaveToken(dir, "tailscale.ip", "100.92.16.79"); err != nil {
 		t.Fatal(err)
 	}
 	if !profileHasJoined("p1") {
@@ -171,20 +172,20 @@ func TestProfileHasJoinedUsesTailscaleIPNotTsnetState(t *testing.T) {
 
 func TestProfileHasTailscaleAPINeedsAllThree(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := node.UseProfile("p2"); err != nil {
+	if err := profile.Use("p2"); err != nil {
 		t.Fatal(err)
 	}
 	dir := profileDataDir("p2")
 
 	for _, f := range []string{"ts_api_client_id", "ts_api_client_secret"} {
-		if err := node.SaveToken(dir, f, "x"); err != nil {
+		if err := profile.SaveToken(dir, f, "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if profileHasTailscaleAPI("p2") {
 		t.Error("two of three files should not be enough — LoadCredentials needs the tailnet too")
 	}
-	if err := node.SaveToken(dir, "ts_api_tailnet", "tail2225ba.ts.net"); err != nil {
+	if err := profile.SaveToken(dir, "ts_api_tailnet", "tail2225ba.ts.net"); err != nil {
 		t.Fatal(err)
 	}
 	if !profileHasTailscaleAPI("p2") {
@@ -196,10 +197,10 @@ func TestProfileHasTailscaleAPINeedsAllThree(t *testing.T) {
 // neither option fits it, and tsnet ignores a join key once it has joined
 func TestStartNodeSkipsRoleScreenWhenAlreadyJoined(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := node.UseProfile("joined"); err != nil {
+	if err := profile.Use("joined"); err != nil {
 		t.Fatal(err)
 	}
-	if err := node.SaveToken(profileDataDir("joined"), "tailscale.ip", "100.1.2.3"); err != nil {
+	if err := profile.SaveToken(profileDataDir("joined"), "tailscale.ip", "100.1.2.3"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +211,7 @@ func TestStartNodeSkipsRoleScreenWhenAlreadyJoined(t *testing.T) {
 	}
 
 	// A fresh one goes to the role screen instead.
-	if err := node.UseProfile("fresh"); err != nil {
+	if err := profile.Use("fresh"); err != nil {
 		t.Fatal(err)
 	}
 	m2 := welcomeModel{selectedProfileName: "fresh", subMode: 3, submenuIdx: 0}
@@ -225,7 +226,7 @@ func TestStartNodeSkipsRoleScreenWhenAlreadyJoined(t *testing.T) {
 // "New network" without an API login warns but doesn't block; the login can be added later
 func TestNewNetworkWarnsWhenCredentialsMissing(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := node.UseProfile("n1"); err != nil {
+	if err := profile.Use("n1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,7 +240,7 @@ func TestNewNetworkWarnsWhenCredentialsMissing(t *testing.T) {
 
 	dir := profileDataDir("n1")
 	for _, f := range []string{"ts_api_client_id", "ts_api_client_secret", "ts_api_tailnet"} {
-		if err := node.SaveToken(dir, f, "x"); err != nil {
+		if err := profile.SaveToken(dir, f, "x"); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/edgegrid/edgegrid/internal/blob"
+	"github.com/edgegrid/edgegrid/internal/profile"
 )
 
 // the folder that says which peers may send this node files, one small file per peer:
@@ -50,7 +51,7 @@ func aclDefaultAllows(dataDir string) bool { return fileACL.defaultAllows(dataDi
 
 func maxBlobBytes(dataDir string) int64 {
 	var n int64
-	if _, err := fmt.Sscanf(strings.TrimSpace(LoadToken(dataDir, maxBlobBytesFile)), "%d", &n); err == nil && n > 0 {
+	if _, err := fmt.Sscanf(strings.TrimSpace(profile.LoadToken(dataDir, maxBlobBytesFile)), "%d", &n); err == nil && n > 0 {
 		return n
 	}
 	return defaultMaxBlobBytes

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/edgegrid/edgegrid/internal/profile"
 )
 
 // what a Tailscale peer ID looks like, e.g. nPvV3wCNTRL
@@ -131,5 +133,5 @@ func (k aclKind) list(dataDir string) map[string]ACLEntry {
 // the rule for peers with no file: only an exact "allow" allows
 // so a misspelt or empty default file means deny
 func (k aclKind) defaultAllows(dataDir string) bool {
-	return strings.TrimSpace(LoadToken(dataDir, k.defaultFile)) == "allow"
+	return strings.TrimSpace(profile.LoadToken(dataDir, k.defaultFile)) == "allow"
 }

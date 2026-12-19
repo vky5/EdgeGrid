@@ -18,6 +18,7 @@ import (
 	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/job"
 	"github.com/edgegrid/edgegrid/internal/node"
+	"github.com/edgegrid/edgegrid/internal/profile"
 	"github.com/edgegrid/edgegrid/internal/tailscaleapi"
 	"github.com/edgegrid/edgegrid/internal/tui/app"
 	"github.com/edgegrid/edgegrid/internal/tui/dashboard"
@@ -67,7 +68,7 @@ func usage() {
 
 // joins the tailnet and runs the node until it's stopped, e.g. with Ctrl-C
 func runNode() {
-	cfg := node.LoadConfig()
+	cfg := profile.LoadConfig()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -117,7 +118,7 @@ func runDashboard() {
 		return
 	}
 
-	cfg := node.LoadConfig()
+	cfg := profile.LoadConfig()
 
 	// a join key typed on the join screen, used only if --ts-authkey and TS_AUTHKEY are empty
 	// it must be set before boot, since tsnet reads the key partway through starting
@@ -128,7 +129,7 @@ func runDashboard() {
 	// the first node has nobody to give it a join key, so make one with this profile's Tailscale API login
 	// or browser login would join it untagged under a person's account, and other nodes wouldn't see it
 	// if making the key fails, fall back to browser login, never stop
-	if cfg.TailscaleAuthKey == "" && !node.HasJoined(cfg.DataDir) {
+	if cfg.TailscaleAuthKey == "" && !profile.HasJoined(cfg.DataDir) {
 		if selfClient := tailscaleapi.LoadCredentials(cfg.DataDir); selfClient != nil {
 			minted, err := selfClient.CreateKey()
 			if err != nil {
@@ -166,7 +167,7 @@ func runDashboard() {
 	if err != nil {
 		log.Printf("warning: tsnet local client unavailable, Peers tab will show an error: %v", err)
 	}
-	// use the profile name read together with DataDir, not node.ActiveProfile() again
+	// use the profile name read together with DataDir, not profile.Active() again
 	// another edgegrid process may switch profiles in between, and the label would be wrong
 	a := app.New(nodeAgent.NodeID(), nodeAgent.TailscaleIP(), cfg.DataDir, cfg.ProfileName, nodeAgent.TailscaleHostname(), tsClient, lc, nodeAgent.SendBlob, func() []dashboard.Transfer {
 		live := nodeAgent.Transfers()
@@ -302,7 +303,7 @@ func sendJobFromArgs(args []string) {
 //	dispatch failed: bravo: peer refused the transfer: this node is not accepting jobs from you
 //	no peer accepted the job
 func runJobSend(t *job.Job, jobDir string) {
-	cfg := node.LoadConfig()
+	cfg := profile.LoadConfig()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -379,12 +380,12 @@ func runProfile(args []string) {
 	}
 	switch args[0] {
 	case "list":
-		names, err := node.ListProfiles()
+		names, err := profile.List()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "listing profiles: %v\n", err)
 			os.Exit(1)
 		}
-		active := node.ActiveProfile()
+		active := profile.Active()
 		for _, n := range names {
 			marker := "  "
 			if n == active {
@@ -393,7 +394,7 @@ func runProfile(args []string) {
 			fmt.Println(marker + n)
 		}
 	case "current":
-		if a := node.ActiveProfile(); a != "" {
+		if a := profile.Active(); a != "" {
 			fmt.Println(a)
 		} else {
 			fmt.Println("(none — using ./data)")
@@ -403,7 +404,7 @@ func runProfile(args []string) {
 			fmt.Fprintln(os.Stderr, "usage: edgegrid profile use <name>")
 			os.Exit(1)
 		}
-		if err := node.UseProfile(args[1]); err != nil {
+		if err := profile.Use(args[1]); err != nil {
 			fmt.Fprintf(os.Stderr, "switching profile: %v\n", err)
 			os.Exit(1)
 		}
@@ -422,7 +423,7 @@ func runLogs(args []string) {
 	n := fs.Int("n", 200, "number of lines to show")
 	_ = fs.Parse(args)
 
-	out, err := node.TailLog(node.ResolveDataDir(*dataDir), *n)
+	out, err := profile.TailLog(profile.ResolveDataDir(*dataDir), *n)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "reading logs: %v\n", err)
 		os.Exit(1)

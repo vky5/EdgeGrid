@@ -1,4 +1,4 @@
-package node
+package profile
 
 import (
 	"os"
@@ -67,5 +67,15 @@ func TestResolveDataDirEnvWinsOverProfileWithNoProfileName(t *testing.T) {
 	}
 	if profile != "" {
 		t.Errorf("profile = %q, want empty — an env override isn't a profile", profile)
+	}
+}
+
+func TestJobCheckWorkersSetting(t *testing.T) {
+	cases := map[string]int{"": 5, "3": 3, "0": 5, "-2": 5, "lots": 5}
+	for value, want := range cases {
+		t.Setenv("JOB_CHECK_WORKERS", value)
+		if got := jobCheckWorkers(); got != want {
+			t.Errorf("JOB_CHECK_WORKERS=%q: got %d, want %d", value, got, want)
+		}
 	}
 }

@@ -1,4 +1,4 @@
-package node
+package profile
 
 import (
 	"bufio"
@@ -13,15 +13,15 @@ import (
 // a second EdgeGrid on the same profile is refused, and told who holds it
 func TestSecondLockOnTheSameProfileIsRefused(t *testing.T) {
 	dir := t.TempDir()
-	first, err := lockProfile(dir)
+	first, err := TakeLock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.release()
+	defer first.Release()
 
-	_, err = lockProfile(dir)
-	if !errors.Is(err, ErrProfileInUse) {
-		t.Fatalf("second lock: %v, want ErrProfileInUse", err)
+	_, err = TakeLock(dir)
+	if !errors.Is(err, ErrInUse) {
+		t.Fatalf("second lock: %v, want ErrInUse", err)
 	}
 	if want := "pid " + strconv.Itoa(os.Getpid()); !strings.Contains(err.Error(), want) {
 		t.Errorf("message %q doesn't name the holder (%s)", err, want)
@@ -30,32 +30,32 @@ func TestSecondLockOnTheSameProfileIsRefused(t *testing.T) {
 
 // e.g. test-cluster and 2nd-cluster running side by side on one machine
 func TestDifferentProfilesLockIndependently(t *testing.T) {
-	a, err := lockProfile(t.TempDir())
+	a, err := TakeLock(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.release()
-	b, err := lockProfile(t.TempDir())
+	defer a.Release()
+	b, err := TakeLock(t.TempDir())
 	if err != nil {
 		t.Fatalf("second profile refused: %v", err)
 	}
-	b.release()
+	b.Release()
 }
 
 // after the first EdgeGrid closes, the profile can be used again; release twice is fine
 func TestReleasedLockCanBeTakenAgain(t *testing.T) {
 	dir := t.TempDir()
-	l, err := lockProfile(dir)
+	l, err := TakeLock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.release()
-	l.release()
-	again, err := lockProfile(dir)
+	l.Release()
+	l.Release()
+	again, err := TakeLock(dir)
 	if err != nil {
 		t.Fatalf("lock after release: %v", err)
 	}
-	again.release()
+	again.Release()
 }
 
 // a holder killed outright (kill -9, so no Close) still frees the profile
@@ -75,17 +75,17 @@ func TestKilledHolderFreesTheLock(t *testing.T) {
 		t.Fatalf("holder said %q, want locked", line)
 	}
 
-	if _, err := lockProfile(dir); !errors.Is(err, ErrProfileInUse) {
-		t.Fatalf("while held by another process: %v, want ErrProfileInUse", err)
+	if _, err := TakeLock(dir); !errors.Is(err, ErrInUse) {
+		t.Fatalf("while held by another process: %v, want ErrInUse", err)
 	}
 	holder.Process.Kill()
 	holder.Wait()
 
-	l, err := lockProfile(dir)
+	l, err := TakeLock(dir)
 	if err != nil {
 		t.Fatalf("after the holder was killed: %v", err)
 	}
-	l.release()
+	l.Release()
 }
 
 // not a real test: the other process for TestKilledHolderFreesTheLock, which takes the lock and waits
@@ -94,7 +94,7 @@ func TestLockHolderProcess(t *testing.T) {
 	if dir == "" {
 		t.Skip("only runs as the helper process")
 	}
-	if _, err := lockProfile(dir); err != nil {
+	if _, err := TakeLock(dir); err != nil {
 		os.Stdout.WriteString("error: " + err.Error() + "\n")
 		os.Exit(1)
 	}

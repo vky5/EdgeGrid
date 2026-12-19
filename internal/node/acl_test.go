@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/edgegrid/edgegrid/internal/blob"
+	"github.com/edgegrid/edgegrid/internal/profile"
 )
 
 func TestACLRoundTrip(t *testing.T) {
@@ -81,7 +82,7 @@ func nodeWithDir(t *testing.T) *Node {
 	t.Helper()
 	// Policy tests shouldn't depend on how full the machine running them is.
 	withFreeSpace(t, 1<<60)
-	return &Node{cfg: &Config{DataDir: t.TempDir()}}
+	return &Node{cfg: &profile.Config{DataDir: t.TempDir()}}
 }
 
 func manifestOf(size int64) *blob.Manifest {
@@ -107,7 +108,7 @@ func TestCheckAcceptHonoursEntries(t *testing.T) {
 		t.Error("blocked peer accepted")
 	}
 	// An explicit block beats a permissive default.
-	_ = SaveToken(n.cfg.DataDir, aclDefaultFile, "allow")
+	_ = profile.SaveToken(n.cfg.DataDir, aclDefaultFile, "allow")
 	if err := n.checkAccept("foe", "foe", manifestOf(10)); err == nil {
 		t.Error("default=allow overrode an explicit block")
 	}
@@ -120,12 +121,12 @@ func TestCheckAcceptHonoursEntries(t *testing.T) {
 func TestACLDefaultFailsClosed(t *testing.T) {
 	n := nodeWithDir(t)
 	for _, v := range []string{"", "ALLOW!", "yes", "true", "  "} {
-		_ = SaveToken(n.cfg.DataDir, aclDefaultFile, v)
+		_ = profile.SaveToken(n.cfg.DataDir, aclDefaultFile, v)
 		if aclDefaultAllows(n.cfg.DataDir) {
 			t.Errorf("default file %q was read as allow", v)
 		}
 	}
-	_ = SaveToken(n.cfg.DataDir, aclDefaultFile, "allow\n")
+	_ = profile.SaveToken(n.cfg.DataDir, aclDefaultFile, "allow\n")
 	if !aclDefaultAllows(n.cfg.DataDir) {
 		t.Error(`"allow\n" should allow`)
 	}
@@ -139,7 +140,7 @@ func TestCheckAcceptEnforcesSizeCap(t *testing.T) {
 		t.Error("a blob over the default cap was accepted")
 	}
 
-	_ = SaveToken(n.cfg.DataDir, maxBlobBytesFile, "100")
+	_ = profile.SaveToken(n.cfg.DataDir, maxBlobBytesFile, "100")
 	if err := n.checkAccept("friend", "friend", manifestOf(101)); err == nil {
 		t.Error("the per-profile cap override was ignored")
 	}

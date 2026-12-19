@@ -141,16 +141,6 @@ func TestChecksStopWhenStartsContextEnds(t *testing.T) {
 	}
 }
 
-func TestJobCheckWorkersSetting(t *testing.T) {
-	cases := map[string]int{"": 5, "3": 3, "0": 5, "-2": 5, "lots": 5}
-	for value, want := range cases {
-		t.Setenv("JOB_CHECK_WORKERS", value)
-		if got := jobCheckWorkers(); got != want {
-			t.Errorf("JOB_CHECK_WORKERS=%q: got %d, want %d", value, got, want)
-		}
-	}
-}
-
 // waits up to 5 s for every sent row to reach want, e.g. all done
 func waitForStatus(t *testing.T, n *Node, ids []string, want db.JobStatus) {
 	t.Helper()

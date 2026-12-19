@@ -1,4 +1,4 @@
-package node
+package profile
 
 import (
 	"flag"
@@ -11,13 +11,13 @@ import (
 // where this node keeps its files and what it calls itself on the tailnet
 //
 //	// edgegrid dashboard, profile primary active, on a machine named alpha5
-//	node.Config{
+//	profile.Config{
 //		DataDir:           "~/.edgegrid/primary",   // full path in practice, from the home folder
 //		ProfileName:       "primary",
 //		TailscaleHostname: "alpha5-297b",           // machine name plus the suffix saved in hostname.suffix
 //	}
 //	// DATA_DIR=./data2 TS_HOSTNAME=bravo edgegrid dashboard
-//	node.Config{DataDir: "./data2", ProfileName: "", TailscaleHostname: "bravo"}
+//	profile.Config{DataDir: "./data2", ProfileName: "", TailscaleHostname: "bravo"}
 //
 //	what can end up in ~/.edgegrid/primary/ (inbox, runs and the acl files only once used or hand-made)
 //	node.id  hostname.suffix  tailscale.ip  tsnet/  edgegrid.db  edgegrid.log
@@ -66,8 +66,8 @@ func resolveDataDir(flagVal string) (dir, profileName string) {
 	if v := os.Getenv("DATA_DIR"); v != "" {
 		return v, ""
 	}
-	if name := ActiveProfile(); name != "" {
-		if root, err := ProfileRoot(); err == nil {
+	if name := Active(); name != "" {
+		if root, err := Root(); err == nil {
 			return filepath.Join(root, name), name
 		}
 	}
