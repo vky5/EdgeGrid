@@ -158,3 +158,34 @@ func (e *Executor) Run(ctx context.Context, kind string, input []byte, outDir st
 	}
 	return rt.Run(ctx, workDir, d.Entrypoint, input, env)
 }
+
+// runs a job's own command once, in the folder its files were saved to, as a plain process
+// the same output limits and panic catching as Run; dir is left for the caller to delete
+//
+//	RunJob(ctx, ".../runs/a7d40e19-…", [python train.py], nil, ".../results/a7d40e19-…")
+//	    → "epoch 1 loss 0.21\n…", nil; model.pt is left in outDir
+//	command exits 1                   → nil, "bare: [python train.py]: exit status 1 (stderr: \"…\")"
+//	"python" isn't installed           → nil, "bare: [python train.py]: exec: \"python\": executable file not found in $PATH"
+//	ctx cancelled mid-run              → nil, "…: signal: killed …"
+func (e *Executor) RunJob(ctx context.Context, dir string, command []string, input []byte, outDir string) (out []byte, err error) {
+	rt, ok := e.runtimes[RuntimeBare]
+	if !ok {
+		return nil, errors.New("executor: this node can't run plain processes")
+	}
+	if len(command) == 0 {
+		return nil, errors.New("executor: job has no command")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("executor: job %v panicked: %v", command, r)
+		}
+	}()
+	var env []string
+	if outDir != "" {
+		env = append(env, OutputDirEnv+"="+outDir)
+	}
+	return rt.Run(ctx, dir, command, input, env)
+}

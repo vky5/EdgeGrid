@@ -219,3 +219,31 @@ func TestRunWithoutOutDirSetsNoVariable(t *testing.T) {
 		t.Errorf("out %q, err %v", out, err)
 	}
 }
+
+func TestRunJobRunsInItsFolderWithTheOutputDir(t *testing.T) {
+	e, err := New(nil, []Runtime{Bare{}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, outDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"; cat`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.RunJob(t.Context(), dir, []string{"sh", "job.sh"}, []byte("in"), outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := dir + "\n" + outDir + "\nin"; string(out) != want {
+		t.Errorf("out = %q, want %q", out, want)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("the job folder is the caller's to delete: %v", err)
+	}
+}
+
+func TestRunJobWithoutAPlainRuntime(t *testing.T) {
+	e, _ := New(nil, nil, t.TempDir())
+	if _, err := e.RunJob(t.Context(), t.TempDir(), []string{"true"}, nil, ""); err == nil {
+		t.Error("ran a job with no runtime")
+	}
+}
