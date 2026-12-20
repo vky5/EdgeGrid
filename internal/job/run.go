@@ -17,6 +17,8 @@ import (
 // the results folder is kept only for a done run that left files in it
 //
 //	train-mnist writes model.pt, prints "epoch 5 loss 0.03"   → done, output and [model.pt] saved, folder kept
+//	env python 3.12, requirements.txt names torch            → torch installed first, then the same as above
+//	env python 3.12, requirements.txt names a missing package → failed, "python env: × No solution found …"; train.py never runs
 //	hello prints "hello world", writes nothing                → done, no files, folder removed
 //	fail exits 3 after writing half a model.pt                → failed, folder removed
 //	node shuts down mid-run                                   → lost, folder removed
@@ -33,8 +35,15 @@ func (r *Runner) runJob(t *wire.Job, label string) {
 
 	var out []byte
 	var dir string
+	var command, env []string
 	if dir, err = jobDirFor(r.node.DataDir(), t.ID); err == nil {
-		out, err = runCommand(r.runCtx, dir, t.Run, outDir)
+		if t.Env != nil {
+			log.Printf("job: %q (kind=%s) from %s: setting up %s %s", t.ID, t.Kind, label, t.Env.Kind, t.Env.Version)
+		}
+		command, env, err = commandFor(r.runCtx, t, dir)
+	}
+	if err == nil {
+		out, err = runCommand(r.runCtx, dir, command, outDir, env)
 	}
 	if err != nil {
 		os.RemoveAll(outDir)
@@ -86,20 +95,21 @@ const maxErrOutput = 4 << 10
 
 // runs a job's command once as a plain process with this node's permissions, in the folder its files were saved to
 // the command is looked up on this node's PATH, with no shell; dir is left for the caller to delete
+// env is added to this node's own settings, e.g. [UV_CACHE_DIR=…] for a Python env; nil adds nothing
 //
-//	runCommand(ctx, ".../runs/a7d40e19-…", [python3 train.py], ".../results/a7d40e19-…")
+//	runCommand(ctx, ".../runs/a7d40e19-…", [python3 train.py], ".../results/a7d40e19-…", nil)
 //	    → "epoch 1 loss 0.21\n…", nil; model.pt is left in outDir
 //	command exits 1               → nil, "[python3 train.py]: exit status 1 (stderr: \"…\")"
 //	"python" isn't installed       → nil, "[python train.py]: exec: \"python\": executable file not found in $PATH (stderr: \"\")"
 //	ctx cancelled mid-run          → nil, "[sleep 30]: signal: killed (stderr: \"\")"
 //	prints 3 MiB                   → the last 1 MiB, nil; the start is dropped
-func runCommand(ctx context.Context, dir string, command []string, outDir string) ([]byte, error) {
+func runCommand(ctx context.Context, dir string, command []string, outDir string, env []string) ([]byte, error) {
 	if len(command) == 0 {
 		return nil, errors.New("job: no command to run")
 	}
 	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), env...)
 	if outDir != "" {
 		cmd.Env = append(cmd.Env, OutputDirEnv+"="+outDir)
 	}

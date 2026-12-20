@@ -2,8 +2,15 @@
 package python
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strings"
+	"time"
 )
 
 // what a Python version may look like: 3.12 or 3.12.8, so nothing else reaches uv's command line
@@ -18,4 +25,84 @@ func CheckVersion(version string) error {
 		return fmt.Errorf("python env: %q is not a version like 3.12 or 3.12.8", version)
 	}
 	return nil
+}
+
+// the most a Python env may take to build, downloading uv, Python and packages included
+// kept apart from the job's own time, so a slow torch install fails as "python env", not as the job
+var PrepareTimeout = 30 * time.Minute
+
+// how much of uv's error output goes into the job's error, the last 2 KiB, where uv says what went wrong
+const maxPrepareError = 2 << 10
+
+// the settings uv runs with, all under root (~/.edgegrid), shared by every profile on this machine
+//
+//	UV_CACHE_DIR=~/.edgegrid/uv-cache            downloaded packages and the built envs
+//	UV_PYTHON_INSTALL_DIR=~/.edgegrid/pythons    one folder per Python version uv downloaded
+//	UV_PYTHON_PREFERENCE=only-managed            never this machine's own Python, so every node runs the same one
+//	UV_NO_CONFIG=1                               ignore any uv.toml the machine's owner has
+func uvEnv(root string) []string {
+	return []string{
+		"UV_CACHE_DIR=" + filepath.Join(root, "uv-cache"),
+		"UV_PYTHON_INSTALL_DIR=" + filepath.Join(root, "pythons"),
+		"UV_PYTHON_PREFERENCE=only-managed",
+		"UV_NO_CONFIG=1",
+	}
+}
+
+// the uv run arguments for a version, with the job's requirements.txt if its folder has one
+//
+//	"3.12", folder has requirements.txt  → run --no-project --python 3.12 --with-requirements requirements.txt
+//	"3.12", no requirements.txt          → run --no-project --python 3.12
+func uvRunArgs(version, jobDir string) []string {
+	args := []string{"run", "--no-project", "--python", version}
+	if info, err := os.Stat(filepath.Join(jobDir, "requirements.txt")); err == nil && info.Mode().IsRegular() {
+		args = append(args, "--with-requirements", "requirements.txt")
+	}
+	return args
+}
+
+// builds the env for a job in jobDir and returns the command that runs run inside it, plus the settings to run it with
+// the build is a run of `python -c pass` in the env, so the job's own command starts with everything installed
+//
+//	Prepare(ctx, "~/.edgegrid", ".../runs/a7d40e19-…", "3.12", [python train.py])
+//	    → [~/.edgegrid/tools/uv-0.14.0/uv run --no-project --python 3.12 --with-requirements requirements.txt -- python train.py],
+//	      [UV_CACHE_DIR=… UV_PYTHON_INSTALL_DIR=… UV_PYTHON_PREFERENCE=only-managed UV_NO_CONFIG=1], nil
+//	requirements.txt names a package that doesn't exist
+//	    → `python env: × No solution found when resolving dependencies: …`
+//	the build takes longer than PrepareTimeout
+//	    → `python env: took longer than 30m0s: …`
+func Prepare(ctx context.Context, root, jobDir, version string, run []string) (command, env []string, err error) {
+	if err := CheckVersion(version); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, PrepareTimeout)
+	defer cancel()
+
+	uv, err := UV(ctx, filepath.Join(root, "tools"))
+	if err != nil {
+		return nil, nil, err
+	}
+	args := uvRunArgs(version, jobDir)
+	env = uvEnv(root)
+
+	build := exec.CommandContext(ctx, uv, append(args, "--", "python", "-c", "pass")...)
+	build.Dir = jobDir
+	build.Env = append(os.Environ(), env...)
+	build.WaitDelay = 5 * time.Second
+	if out, err := build.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if len(msg) > maxPrepareError {
+			msg = "…" + msg[len(msg)-maxPrepareError:]
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, nil, fmt.Errorf("python env: took longer than %v: %s", PrepareTimeout, msg)
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, nil, fmt.Errorf("python env: %s", msg)
+	}
+
+	command = append(append([]string{uv}, args...), "--")
+	return append(command, run...), env, nil
 }
