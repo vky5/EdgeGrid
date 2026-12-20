@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/edgegrid/edgegrid/internal/discovery"
@@ -19,10 +20,13 @@ import (
 	"github.com/edgegrid/edgegrid/internal/profile"
 )
 
-// runs `edgegrid job send --dir <folder> [--kind name] -- <command...>`, e.g. edgegrid job send --dir ./mnist-job -- python3 train.py
+// how `job send` is used, printed with any mistake in its arguments
+const jobSendUsage = "usage: edgegrid job send --dir <folder> [--kind name] [--env python:3.12] -- <command...>"
+
+// runs `edgegrid job send --dir <folder> [--kind name] [--env python:3.12] -- <command...>`, e.g. edgegrid job send --dir ./mnist-job -- python3 train.py
 func runJob(args []string) {
 	if len(args) == 0 || args[0] != "send" {
-		fmt.Fprintln(os.Stderr, "usage: edgegrid job send --dir <folder> [--kind name] -- <command...>")
+		fmt.Fprintln(os.Stderr, jobSendUsage)
 		os.Exit(1)
 	}
 	sendJobFromArgs(args[1:])
@@ -39,7 +43,7 @@ func runJob(args []string) {
 func sendJobFromArgs(args []string) {
 	j, err := parseJobArgs(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\nusage: edgegrid job send --dir <folder> [--kind name] -- <command...>\n", err)
+		fmt.Fprintf(os.Stderr, "%v\n%s\n", err, jobSendUsage)
 		os.Exit(1)
 	}
 	files, err := wire.ListFiles(j.dir)
@@ -52,6 +56,14 @@ func sendJobFromArgs(args []string) {
 		log.Fatalf("building job: %v", err)
 	}
 	t.Files = files
+	t.Env = j.env
+	if err := job.CheckEnv(t.Env); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+	if warning := requirementsWarning(files, j.env); warning != "" {
+		fmt.Fprintln(os.Stderr, warning)
+	}
 	if err := t.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
@@ -149,15 +161,18 @@ func runJobSend(t *wire.Job, jobDir string) {
 
 // what `edgegrid job send --dir ...` was asked to send
 type jobArgs struct {
-	dir  string   // the job folder on this machine
-	kind string   // the job's name in history and logs
-	run  []string // the command the other node runs, everything after --
+	dir  string    // the job folder on this machine
+	kind string    // the job's name in history and logs
+	run  []string  // the command the other node runs, everything after --
+	env  *wire.Env // what the other node sets up first, e.g. python 3.12; nil runs it as it is
 }
 
 // reads the arguments after `job send` for a job
 //
 //	--dir ./mnist-job -- python train.py --epochs 3        → dir ./mnist-job, kind mnist-job, run [python train.py --epochs 3]
 //	--dir ./mnist-job --kind train-mnist -- python train.py → kind train-mnist
+//	--dir ./mnist-job --env python:3.12 -- python train.py → env {python 3.12}
+//	--dir ./mnist-job --env python -- python train.py      → "--env wants kind:version, e.g. python:3.12"
 //	--dir ./mnist-job python train.py                       → the same as with --, since flags stop at the first word that isn't one
 //	--dir ./mnist-job --                                    → "nothing to run after --"
 //	--kind x -- python train.py                             → "--dir is required"
@@ -166,6 +181,7 @@ func parseJobArgs(args []string) (jobArgs, error) {
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "the job folder to send")
 	kind := fs.String("kind", "", "the job's name in history, the folder name if left out")
+	env := fs.String("env", "", "what the other node sets up before running, as kind:version, e.g. python:3.12")
 	if err := fs.Parse(args); err != nil {
 		return jobArgs{}, err
 	}
@@ -176,6 +192,13 @@ func parseJobArgs(args []string) (jobArgs, error) {
 		return jobArgs{}, errors.New("nothing to run after --")
 	}
 	j := jobArgs{dir: *dir, kind: *kind, run: fs.Args()}
+	if *env != "" {
+		kind, version, ok := strings.Cut(*env, ":")
+		if !ok || kind == "" || version == "" {
+			return jobArgs{}, errors.New("--env wants kind:version, e.g. python:3.12")
+		}
+		j.env = &wire.Env{Kind: kind, Version: version}
+	}
 	if j.kind == "" {
 		abs, err := filepath.Abs(j.dir)
 		if err != nil {
@@ -184,4 +207,21 @@ func parseJobArgs(args []string) (jobArgs, error) {
 		j.kind = filepath.Base(abs)
 	}
 	return j, nil
+}
+
+// a warning when the folder brings a requirements.txt that the other node won't install, or "" if there's nothing to say
+//
+//	requirements.txt in the folder, no --env          → "warning: requirements.txt found but no --env python:<version>: the other node won't install it"
+//	requirements.txt in the folder, --env python:3.12 → ""
+//	no requirements.txt                           → ""
+func requirementsWarning(files []wire.File, env *wire.Env) string {
+	if env != nil && env.Kind == "python" {
+		return ""
+	}
+	for _, f := range files {
+		if f.Path == "requirements.txt" {
+			return "warning: requirements.txt found but no --env python:<version>: the other node won't install it"
+		}
+	}
+	return ""
 }

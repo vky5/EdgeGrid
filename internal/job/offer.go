@@ -41,6 +41,8 @@ func (r *Runner) checkJobAccept(stableID, label string) error {
 //	alpha5-297b offers bravo...                       bravo answers
 //	an old "job send hello", wire version 1          "job: unsupported version: peer sent 1, this node speaks 2"
 //	not allowed in acl-jobs                           "this node is not accepting jobs from you"
+//	asks for an env kind this node doesn't have       "this edgegrid can't set up \"rust\" environments"
+//	asks for a bad version of a known kind            "python env: \"3\" is not a version like 3.12 or 3.12.8"
 //	too big for this disk                             "not enough free space: need 308.5 MiB (files 52.5 MiB plus 256.0 MiB spare), have 200.0 MiB"
 //	no database open                                  "this node can't record results"
 //	another job still running                         "this node is already running a job"
@@ -57,6 +59,10 @@ func (r *Runner) receiveJob(from node.From, conn net.Conn) error {
 	var claimed *wire.Job // set once accept has claimed the slot and recorded the row
 	accept := func(t *wire.Job) error {
 		if err := r.checkJobAccept(stableID, label); err != nil {
+			return err
+		}
+		if err := CheckEnv(t.Env); err != nil {
+			log.Printf("job: refused %s: %v", label, err)
 			return err
 		}
 		if err := r.checkJobSpace(label, t.Files); err != nil {

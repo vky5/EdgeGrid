@@ -20,6 +20,7 @@ const module = "github.com/edgegrid/edgegrid/"
 var layers = []string{
 	"internal/profile",
 	"internal/disk",
+	"internal/python",
 	"internal/acl",
 	"internal/db",
 	"internal/discovery",
