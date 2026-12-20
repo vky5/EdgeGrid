@@ -49,16 +49,25 @@ func uvEnv(root string) []string {
 	}
 }
 
-// the uv run arguments for a version, with the job's requirements.txt if its folder has one
+// the uv run arguments for a version, with the job's requirements.txt and the package servers it names, if its folder has one
 //
-//	"3.12", folder has requirements.txt  → run --no-project --python 3.12 --with-requirements requirements.txt
-//	"3.12", no requirements.txt          → run --no-project --python 3.12
-func uvRunArgs(version, jobDir string) []string {
+//	"3.12", requirements.txt is torch            → run --no-project --python 3.12 --with-requirements requirements.txt
+//	"3.12", it also has --extra-index-url https://download.pytorch.org/whl/cpu
+//	    → run --no-project --python 3.12 --extra-index-url https://download.pytorch.org/whl/cpu --with-requirements requirements.txt
+//	"3.12", no requirements.txt                  → run --no-project --python 3.12
+//	"3.12", it names an http:// index            → `python env: requirements.txt line 1: index http://… must be an https:// address`
+func uvRunArgs(version, jobDir string) ([]string, error) {
 	args := []string{"run", "--no-project", "--python", version}
-	if info, err := os.Stat(filepath.Join(jobDir, "requirements.txt")); err == nil && info.Mode().IsRegular() {
-		args = append(args, "--with-requirements", "requirements.txt")
+	path := filepath.Join(jobDir, "requirements.txt")
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return args, nil
 	}
-	return args
+	indexes, err := indexArgs(path)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, indexes...)
+	return append(args, "--with-requirements", "requirements.txt"), nil
 }
 
 // builds the env for a job in jobDir and returns the command that runs run inside it, plus the settings to run it with
@@ -82,7 +91,11 @@ func Prepare(ctx context.Context, root, jobDir, version string, run []string) (c
 	if err != nil {
 		return nil, nil, err
 	}
-	args := uvRunArgs(version, jobDir)
+	// the same args for the build and the run, so the run finds the env the build made
+	args, err := uvRunArgs(version, jobDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	env = uvEnv(root)
 
 	build := exec.CommandContext(ctx, uv, append(args, "--", "python", "-c", "pass")...)

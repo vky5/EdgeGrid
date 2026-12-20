@@ -82,6 +82,41 @@ func TestPrepareBuildsWithRequirementsAndReturnsTheCommand(t *testing.T) {
 	}
 }
 
+// index lines go on uv's command line for both calls, since uv ignores them inside the file
+func TestPreparePassesIndexLines(t *testing.T) {
+	root := rootWithUV(t, loggingUV)
+	job := t.TempDir()
+	os.WriteFile(filepath.Join(job, "requirements.txt"), []byte("--extra-index-url https://download.pytorch.org/whl/cpu\ntorch\n"), 0o644)
+
+	command, _, err := Prepare(context.Background(), root, job, "3.12", []string{"python", "train.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := "run --no-project --python 3.12 --extra-index-url https://download.pytorch.org/whl/cpu --with-requirements requirements.txt --"
+	calls, _ := os.ReadFile(filepath.Join(root, "calls"))
+	if got := string(calls); got != args+" python -c pass\n" {
+		t.Errorf("build call = %q", got)
+	}
+	if got := strings.Join(command[1:], " "); got != args+" python train.py" {
+		t.Errorf("run = %q", got)
+	}
+}
+
+// an http:// index fails the env before uv runs at all
+func TestPrepareRefusesAnHTTPIndex(t *testing.T) {
+	root := rootWithUV(t, loggingUV)
+	job := t.TempDir()
+	os.WriteFile(filepath.Join(job, "requirements.txt"), []byte("--index-url http://pypi.example.com/simple\nsix\n"), 0o644)
+
+	_, _, err := Prepare(context.Background(), root, job, "3.12", []string{"python", "x.py"})
+	if err == nil || !strings.Contains(err.Error(), "must be an https:// address") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "calls")); err == nil {
+		t.Error("uv ran with an http:// index")
+	}
+}
+
 func TestPrepareWithoutRequirements(t *testing.T) {
 	root := rootWithUV(t, loggingUV)
 	if _, _, err := Prepare(context.Background(), root, t.TempDir(), "3.11", []string{"python", "x.py"}); err != nil {
