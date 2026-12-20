@@ -97,6 +97,7 @@ func TestValidateRejectsBadJobs(t *testing.T) {
 		{"malformed id", Job{ID: "not-a-uuid", Kind: good.Kind, Run: good.Run}},
 		{"empty kind", Job{ID: good.ID, Kind: "", Run: good.Run}},
 		{"no command", Job{ID: good.ID, Kind: good.Kind}},
+		{"env with no kind", Job{ID: good.ID, Kind: good.Kind, Run: good.Run, Env: &Env{Version: "3.12"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

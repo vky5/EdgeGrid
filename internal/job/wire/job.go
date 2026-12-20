@@ -27,7 +27,7 @@ var ErrUnsupportedVersion = errors.New("job: unsupported version")
 // what a sender offers a peer to run, as JSON on the wire
 //
 //	{"id":"a7d40e19-…","kind":"train-mnist",
-//	 "run":["python","train.py"],
+//	 "run":["python","train.py"],"env":{"kind":"python","version":"3.12"},
 //	 "files":[{"path":"train.py","size":4210,"sha256":"7c…"},{"path":"data/MNIST/raw/train-images-idx3-ubyte","size":47040016,"sha256":"3f…"}]}
 //	    // edgegrid job send --dir ./mnist-job --kind train-mnist -- python train.py; the files come after the yes
 type Job struct {
@@ -38,6 +38,17 @@ type Job struct {
 	Run []string `json:"run"`
 	// the files, sent one by one after the receiver says yes and which ones it wants
 	Files []File `json:"files,omitempty"`
+	// what the receiver sets up before running the command; nil runs it as it is, with whatever the receiver has
+	Env *Env `json:"env,omitempty"`
+}
+
+// the environment a job asks the receiver to set up, by kind; the receiver's handler for that kind reads the rest
+//
+//	{"kind":"python","version":"3.12"}   → Python 3.12 with the job's requirements.txt
+//	{"kind":"rust","version":"1.80"}     → refused at the offer by a receiver with no rust handler
+type Env struct {
+	Kind    string `json:"kind"`
+	Version string `json:"version"`
 }
 
 // builds a job with a new random ID, e.g. 3f2b8c1e-…, so nothing forgets to set one
@@ -57,6 +68,7 @@ func New(kind string, run []string) (*Job, error) {
 //	ID: "3f2b8c1e-…", Kind: ""                 → "job: kind is empty"
 //	Run: [] or [""]                            → "job: run is empty"
 //	Run: [python train.py], no files           → nil; the command may need nothing sent
+//	Env: {"kind":"","version":"3.12"}          → "job: env kind is empty"; the kind and version themselves are checked by the receiver's handler
 //	a bad file in Files                        → see checkFiles
 func (t *Job) Validate() error {
 	if t.ID == "" {
@@ -70,6 +82,9 @@ func (t *Job) Validate() error {
 	}
 	if len(t.Run) == 0 || t.Run[0] == "" {
 		return errors.New("job: run is empty")
+	}
+	if t.Env != nil && t.Env.Kind == "" {
+		return errors.New("job: env kind is empty")
 	}
 	return checkFiles(t.Files)
 }

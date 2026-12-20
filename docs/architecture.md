@@ -39,6 +39,7 @@ us that for free:
 cmd/edgegrid/            entry point — up | dashboard | logs | profile | job send; wires node, blob and job together
 internal/profile/        data folders, app.json, the profile lock, config, log file, saved values
 internal/disk/           free space, file hashes, readable sizes
+internal/python/         a job's Python env: EdgeGrid's own pinned uv, the env build, the command that runs inside it
 internal/acl/            per-peer allow files: acl/ for files, acl-jobs/ for jobs
 internal/db/             SQLite: transfers (written by blob) and jobs (written by job)
 internal/discovery/      membership snapshot, listener, hello exchange over the tailnet
@@ -162,6 +163,29 @@ that no longer exist.
 | `ts_api_tag` | Settings form | `tailscaleapi.CreateKey` | No — ACL-relevant, not secret |
 | `api_port`, `require_approval` | Settings form | nothing yet | No — reserved, currently inert |
 | Minted auth key | `tailscaleapi.CreateKey` | shown once in Tokens tab, never written to disk | Grants tailnet join until used or revoked |
+
+## Job environments on disk
+
+`edgegrid job send --dir ./mnist-job --env python:3.12 -- python train.py` asks B to run `train.py` with Python 3.12 and the folder's top-level `requirements.txt`. The job only says the kind and version; B's binary holds the code that sets it up (`envKinds` in `internal/job/env.go`, today only `python`). B refuses an unknown kind or a bad version at the offer, before any files move.
+
+For a Python job, B builds the env after the files arrive, with its own 30-minute limit, then runs the command inside it:
+
+```
+uv run --no-project --python 3.12 [--with-requirements requirements.txt] -- python -c pass   # the build; a failure fails the job as "python env: …"
+uv run --no-project --python 3.12 [--with-requirements requirements.txt] -- python train.py  # the job
+```
+
+Everything lives under `~/.edgegrid`, shared by every profile on the machine, never in a profile's own folder:
+
+| Path | What | Made by |
+|---|---|---|
+| `~/.edgegrid/tools/uv-0.14.0/uv` | EdgeGrid's own uv, downloaded once from GitHub and checked against the sha256 written in `internal/python/uv.go` | `python.UV`, the first time a Python job arrives |
+| `~/.edgegrid/pythons/` | one folder per Python version uv downloaded, e.g. `cpython-3.12.16-…` | uv |
+| `~/.edgegrid/uv-cache/` | downloaded packages and the built envs; envs with the same Python and packages are shared, and their files are hard links into the package cache | uv |
+
+uv runs with `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` pointing there, `UV_PYTHON_PREFERENCE=only-managed` (never the machine's own Python) and `UV_NO_CONFIG=1` (ignore the owner's uv settings). Nothing goes on the system `PATH` and nothing needs `sudo`.
+
+Cleaning up is by hand for now: `UV_CACHE_DIR=~/.edgegrid/uv-cache ~/.edgegrid/tools/uv-0.14.0/uv cache prune` drops envs and packages no longer needed, and deleting the three folders above removes everything. Known gaps: the free-space check doesn't count env size, envs are never deleted on their own, a job can write into an env other jobs share, and the first Python job on a machine needs internet.
 
 ## Platform support
 

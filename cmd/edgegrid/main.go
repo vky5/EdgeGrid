@@ -62,7 +62,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  dashboard  bring this node up and open the terminal dashboard")
 	fmt.Fprintln(os.Stderr, "  logs       tail this node's log file")
 	fmt.Fprintln(os.Stderr, "  profile    list | use <name> | current")
-	fmt.Fprintln(os.Stderr, "  job        send --dir <folder> [--kind name] -- <command...> — run a folder's command on the first online peer that accepts it")
+	fmt.Fprintln(os.Stderr, "  job        send --dir <folder> [--kind name] [--env python:3.12] -- <command...> — run a folder's command on the first online peer that accepts it; --env python:3.12 runs it in a uv-built env from the folder's requirements.txt")
 }
 
 // joins the tailnet and runs the node until it's stopped, e.g. with Ctrl-C

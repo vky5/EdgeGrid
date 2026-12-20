@@ -173,6 +173,7 @@ func TestValidateJob(t *testing.T) {
 func TestJobRoundTripsAndOldVersionIsRefused(t *testing.T) {
 	var buf bytes.Buffer
 	job := sampleJob(t, File{Path: "data/MNIST/raw/x", Size: 5, SHA256: fakeSHA})
+	job.Env = &Env{Kind: "python", Version: "3.12"}
 	if err := WriteJob(&buf, job); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestJobRoundTripsAndOldVersionIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != "train-mnist" || strings.Join(got.Run, " ") != "python train.py" || len(got.Files) != 1 || got.Files[0] != job.Files[0] {
+	if got.Kind != "train-mnist" || strings.Join(got.Run, " ") != "python train.py" || len(got.Files) != 1 || got.Files[0] != job.Files[0] || got.Env == nil || *got.Env != *job.Env {
 		t.Errorf("round trip = %+v", got)
 	}
 

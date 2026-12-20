@@ -12,7 +12,7 @@ import (
 // runs command once in a fresh folder, the way a job runs
 func run(t *testing.T, ctx context.Context, outDir string, command ...string) ([]byte, error) {
 	t.Helper()
-	return runCommand(ctx, t.TempDir(), command, outDir)
+	return runCommand(ctx, t.TempDir(), command, outDir, nil)
 }
 
 func TestRunReturnsStdout(t *testing.T) {
@@ -118,7 +118,7 @@ func TestRunRunsInItsFolderWithTheOutputDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "job.sh"), []byte(`pwd; echo "$EDGEGRID_OUTPUT_DIR"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runCommand(t.Context(), dir, []string{"sh", "job.sh"}, outDir)
+	out, err := runCommand(t.Context(), dir, []string{"sh", "job.sh"}, outDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestRunRunsInItsFolderWithTheOutputDir(t *testing.T) {
 }
 
 func TestRunWithoutACommand(t *testing.T) {
-	if _, err := runCommand(t.Context(), t.TempDir(), nil, ""); err == nil {
+	if _, err := runCommand(t.Context(), t.TempDir(), nil, "", nil); err == nil {
 		t.Error("ran an empty command")
 	}
 }
