@@ -119,8 +119,8 @@ func runJobSend(t *wire.Job, jobDir string) {
 		}
 	}
 	if len(online) == 0 {
-		fmt.Println("no online peers to dispatch to")
-		return
+		fmt.Fprintln(os.Stderr, "no online peers to dispatch to")
+		os.Exit(1)
 	}
 
 	var total int64
