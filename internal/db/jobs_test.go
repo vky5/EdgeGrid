@@ -371,3 +371,24 @@ func TestPruneJobsReturnsReceivedJobsWithFiles(t *testing.T) {
 		t.Errorf("new-model was pruned: %v", err)
 	}
 }
+
+func TestRecentJobsListsBothRolesNewestFirst(t *testing.T) {
+	s := openTest(t)
+	if err := s.RecordJobStart(RoleSent, "old", "peer-b", "bravo", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordJobStart(RoleReceived, "mid", "peer-a", "alpha", "train"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordJobStart(RoleSent, "new", "peer-b", "bravo", "mnist-job"); err != nil {
+		t.Fatal(err)
+	}
+
+	jobs, err := s.RecentJobs(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 || jobs[0].JobID != "new" || jobs[1].JobID != "mid" || jobs[1].Role != RoleReceived {
+		t.Errorf("got %+v, want new (sent) then mid (received)", jobs)
+	}
+}
