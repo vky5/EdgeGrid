@@ -4,6 +4,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
@@ -152,5 +153,32 @@ func TestShutdownMarksARunningJobLost(t *testing.T) {
 	}
 	if resp := askResultThroughServe(t, n, "friend", id); resp.Status != wire.StatusLost || resp.Error == "" {
 		t.Errorf("dispatcher got %+v, want lost with a reason", resp)
+	}
+}
+
+// asks until the answer carries a stage, or fails after 5s
+func waitForStage(t *testing.T, n *Runner, jobID string) wire.ResultResponse {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp := askResultThroughServe(t, n, "friend", jobID)
+		if resp.Stage != "" || time.Now().After(deadline) {
+			return resp
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestResultShowsTheStageWhileTheJobRuns(t *testing.T) {
+	n, _ := nodeForJobs(t)
+	trust(t, n, "friend")
+
+	id, err := sendJobID(t, n, "friend", "sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := waitForStage(t, n, id)
+	if resp.Status != wire.StatusRunning || resp.Stage != "running sh run.sh" {
+		t.Errorf("resp = %+v, want running with stage \"running sh run.sh\"", resp)
 	}
 }

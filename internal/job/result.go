@@ -17,42 +17,46 @@ import (
 	"github.com/edgegrid/edgegrid/internal/job/wire"
 )
 
-// how often to ask a peer for a result, and when to stop
-// e.g. after 1s, 2s, 4s, 8s, then every 10s, giving up after 10 minutes
+// how often to ask a peer for a result, and how long it may stay silent
+// e.g. after 1s, 2s, 4s, 8s, then every 10s, for as long as the peer answers;
+// giving up once 10 minutes pass without an answer
 // tests pass a shorter one
 type pollPlan struct {
-	first, max, giveUp time.Duration
+	first, max, silence time.Duration
 }
 
 var defaultPollPlan = pollPlan{
-	first:  time.Second,
-	max:    10 * time.Second,
-	giveUp: 10 * time.Minute,
+	first:   time.Second,
+	max:     10 * time.Second,
+	silence: 10 * time.Minute,
 }
 
-// waiting ended while the job was still running or the peer was unreachable
-// the job keeps running, and the peer keeps its result for later
+// waiting ended because the peer didn't answer for 10 minutes
+// the job may still be running, and the peer keeps its result for later
 var ErrAwaitTimeout = errors.New("gave up waiting for the job result")
 
 // keeps asking the peer until the job is over, then saves and returns the result
-// a failed ask, e.g. the peer is offline, is tried again, not taken as the job failing
+// there's no limit while the peer answers "running", so a 3-hour training run is waited for;
+// a failed ask, e.g. the peer is offline, is tried again, and only 10 minutes of those in a row end the wait
+// report, if not nil, gets every running answer, e.g. to show the stage
 //
-//	asks to bravo        answer                       what happens
-//	at 0s                running                      wait 1s
-//	at 1s                (can't connect)              not a failure, wait 2s
-//	at 3s                running                      wait 4s
-//	at 7s                done, "hello world\n"         saved on the "sent" row and returned
+//	asks to bravo        answer                                    what happens
+//	at 0s                running, "setting up python 3.12", 0s    report, wait 1s
+//	at 1s                (can't connect)                           not a failure, wait 2s
+//	at 3s                running, "running python train.py", 2s   report, wait 4s
+//	at 7s                done, "hello world\n"                      saved on the "sent" row and returned
 //
-//	still running at 10 min      → ErrAwaitTimeout, "gave up waiting for the job result"
-//	last ask failed at 10 min    → "gave up waiting for the job result (last error: …)"
-//	bravo answers failed or lost → returned with a nil error; resp.Err() says why
-func (r *Runner) AwaitResult(ctx context.Context, peer discovery.Peer, jobID string) (wire.ResultResponse, error) {
+//	running for 3 hours, answering each time   → keeps waiting
+//	no answer for 10 min in a row              → "gave up waiting for the job result (last error: …)"
+//	bravo answers failed or lost               → returned with a nil error; resp.Err() says why
+func (r *Runner) AwaitResult(ctx context.Context, peer discovery.Peer, jobID string, report func(wire.ResultResponse)) (wire.ResultResponse, error) {
 	resp, err := awaitResult(
 		ctx,
 		defaultPollPlan,
 		func(ctx context.Context) (wire.ResultResponse, error) {
 			return r.askResult(ctx, peer, jobID)
-		})
+		},
+		report)
 	if err != nil {
 		return resp, err
 	}
@@ -61,31 +65,40 @@ func (r *Runner) AwaitResult(ctx context.Context, peer discovery.Peer, jobID str
 }
 
 // the asking loop, kept apart from dialing so tests can run it
-func awaitResult(ctx context.Context, plan pollPlan, ask func(context.Context) (wire.ResultResponse, error)) (wire.ResultResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, plan.giveUp)
-	defer cancel()
-
+func awaitResult(ctx context.Context, plan pollPlan, ask func(context.Context) (wire.ResultResponse, error), report func(wire.ResultResponse)) (wire.ResultResponse, error) {
+	lastHeard := time.Now()
 	var lastErr error
 	wait := plan.first
 	for {
-		resp, err := ask(ctx) // peer, taaskid coming from AwaitResult
+		// one ask may take no longer than the silence left, so a hung dial can't stretch the wait
+		askCtx, cancel := context.WithDeadline(ctx, lastHeard.Add(plan.silence))
+		resp, err := ask(askCtx)
+		cancel()
 		switch {
+		case ctx.Err() != nil:
+			return wire.ResultResponse{}, ctx.Err()
 		case err == nil && resp.Status.Finished():
 			return resp, nil
-		case err != nil:
+		case err == nil:
+			lastHeard, lastErr = time.Now(), nil
+			if report != nil {
+				report(resp)
+			}
+		default:
 			lastErr = err
 		}
 
-		select {
-		case <-ctx.Done():
+		left := time.Until(lastHeard.Add(plan.silence))
+		if left <= 0 {
 			if lastErr != nil {
 				return wire.ResultResponse{}, fmt.Errorf("%w (last error: %v)", ErrAwaitTimeout, lastErr)
 			}
-			if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-				return wire.ResultResponse{}, ErrAwaitTimeout
-			}
+			return wire.ResultResponse{}, ErrAwaitTimeout
+		}
+		select {
+		case <-ctx.Done():
 			return wire.ResultResponse{}, ctx.Err()
-		case <-time.After(wait):
+		case <-time.After(min(wait, left)):
 		}
 		wait = min(wait*2, plan.max)
 	}
@@ -215,7 +228,7 @@ func (r *Runner) pruneOldResults() {
 	}
 }
 
-// another ask for the same job is already downloading its files, e.g. the live wait and a background check
+// another ask for the same job is already downloading its files, e.g. two background checks
 var errFetchInProgress = errors.New("this job's files are already being fetched")
 
 // the folder a sent job's files are saved in, e.g. /home/alpha/.edgegrid/alpha/results/a7d40e19-…
@@ -237,16 +250,9 @@ func (r *Runner) ResultsDir(jobID string) string {
 //	another ask is fetching this job right now              → errFetchInProgress, nothing sent
 //	model.pt is 2 GB, 1 GB free                              → "not enough free space …", nothing sent
 //
-// why r.fetching is needed: the live wait gives up at 10 min and background checks start at 10 min,
-// so their asks don't overlap, but a download that is already running does
+// why r.fetching is needed: two asks for the same job can overlap while one is still downloading
 //
-//	case 1, live download runs past the 10-minute mark
-//	09:00     job sent; first background check due 09:10
-//	09:09:50  live wait asks → done, [model.pt 2 GB] → claims a7d40e19, starts a ~10 min download
-//	09:10     live wait's time is up, but its download keeps going
-//	09:10     background check due → done → a7d40e19 already in fetching → errFetchInProgress, tries later
-//
-//	case 2, background against background
+//	background against background
 //	09:10     worker 1 claims the row, next check 09:30 → done → claims a7d40e19, starts a 25 min download
 //	09:30     row still running, so the feeder hands it to worker 2 → done → errFetchInProgress, tries later
 //	09:35     worker 1 finishes; the next check finds the files already here and downloads nothing

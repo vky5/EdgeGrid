@@ -16,7 +16,7 @@ import (
 	"github.com/edgegrid/edgegrid/internal/node"
 )
 
-var fastPlan = pollPlan{first: time.Millisecond, max: 5 * time.Millisecond, giveUp: 2 * time.Second}
+var fastPlan = pollPlan{first: time.Millisecond, max: 5 * time.Millisecond, silence: 2 * time.Second}
 
 // a fake ask that returns each answer in turn, then repeats the last
 func scripted(answers ...func() (wire.ResultResponse, error)) (func(context.Context) (wire.ResultResponse, error), *int) {
@@ -37,7 +37,7 @@ func reply(s wire.ResultStatus, out string) func() (wire.ResultResponse, error) 
 func TestAwaitResultPollsUntilFinished(t *testing.T) {
 	ask, calls := scripted(reply(wire.StatusRunning, ""), reply(wire.StatusRunning, ""), reply(wire.StatusDone, "42"))
 
-	resp, err := awaitResult(context.Background(), fastPlan, ask)
+	resp, err := awaitResult(context.Background(), fastPlan, ask, nil)
 	if err != nil || resp.Status != wire.StatusDone || string(resp.Output) != "42" {
 		t.Fatalf("resp = %+v, err = %v", resp, err)
 	}
@@ -50,7 +50,7 @@ func TestAwaitResultRetriesAfterATransportError(t *testing.T) {
 	down := func() (wire.ResultResponse, error) { return wire.ResultResponse{}, errors.New("peer offline") }
 	ask, _ := scripted(down, down, reply(wire.StatusFailed, ""))
 
-	resp, err := awaitResult(context.Background(), fastPlan, ask)
+	resp, err := awaitResult(context.Background(), fastPlan, ask, nil)
 	if err != nil || resp.Status != wire.StatusFailed {
 		t.Fatalf("resp = %+v, err = %v, want the failed status after retries", resp, err)
 	}
@@ -58,31 +58,82 @@ func TestAwaitResultRetriesAfterATransportError(t *testing.T) {
 
 func TestAwaitResultStopsOnLost(t *testing.T) {
 	ask, calls := scripted(reply(wire.StatusLost, ""))
-	resp, err := awaitResult(context.Background(), fastPlan, ask)
+	resp, err := awaitResult(context.Background(), fastPlan, ask, nil)
 	if err != nil || resp.Status != wire.StatusLost || *calls != 1 {
 		t.Errorf("resp = %+v, err = %v, calls = %d, want one poll", resp, err, *calls)
 	}
 }
 
-func TestAwaitResultGivesUpWhileStillRunning(t *testing.T) {
-	ask, _ := scripted(reply(wire.StatusRunning, ""))
+// a job that runs longer than the silence limit is still waited for, as long as the peer answers
+func TestAwaitResultKeepsWaitingWhileTheJobRuns(t *testing.T) {
 	plan := fastPlan
-	plan.giveUp = 50 * time.Millisecond
+	plan.silence = 30 * time.Millisecond
+	start := time.Now()
+	ask := func(context.Context) (wire.ResultResponse, error) {
+		if time.Since(start) < 150*time.Millisecond {
+			return wire.ResultResponse{Status: wire.StatusRunning}, nil
+		}
+		return wire.ResultResponse{Status: wire.StatusDone, Output: []byte("42")}, nil
+	}
 
-	_, err := awaitResult(context.Background(), plan, ask)
-	if !errors.Is(err, ErrAwaitTimeout) {
-		t.Errorf("err = %v, want ErrAwaitTimeout", err)
+	resp, err := awaitResult(context.Background(), plan, ask, nil)
+	if err != nil || resp.Status != wire.StatusDone {
+		t.Fatalf("resp = %+v, err = %v, want done after outlasting the silence limit", resp, err)
 	}
 }
 
 func TestAwaitResultTimeoutReportsTheLastTransportError(t *testing.T) {
 	ask, _ := scripted(func() (wire.ResultResponse, error) { return wire.ResultResponse{}, errors.New("peer offline") })
 	plan := fastPlan
-	plan.giveUp = 50 * time.Millisecond
+	plan.silence = 50 * time.Millisecond
 
-	_, err := awaitResult(context.Background(), plan, ask)
-	if !errors.Is(err, ErrAwaitTimeout) || err.Error() == ErrAwaitTimeout.Error() {
+	_, err := awaitResult(context.Background(), plan, ask, nil)
+	if !errors.Is(err, ErrAwaitTimeout) || !strings.Contains(err.Error(), "peer offline") {
 		t.Errorf("err = %v, want a timeout that names the last error", err)
+	}
+}
+
+// the silence limit counts from the last answer, not from the send
+func TestAwaitResultSilenceCountsFromTheLastAnswer(t *testing.T) {
+	plan := fastPlan
+	plan.silence = 50 * time.Millisecond
+	start := time.Now()
+	var lastAnswer time.Time
+	ask := func(context.Context) (wire.ResultResponse, error) {
+		if time.Since(start) < 100*time.Millisecond {
+			lastAnswer = time.Now()
+			return wire.ResultResponse{Status: wire.StatusRunning}, nil
+		}
+		return wire.ResultResponse{}, errors.New("peer offline")
+	}
+
+	_, err := awaitResult(context.Background(), plan, ask, nil)
+	if !errors.Is(err, ErrAwaitTimeout) {
+		t.Fatalf("err = %v, want ErrAwaitTimeout", err)
+	}
+	if silent := time.Since(lastAnswer); silent < plan.silence {
+		t.Errorf("gave up %v after the last answer, want at least %v", silent, plan.silence)
+	}
+	if lastAnswer.Sub(start) < 90*time.Millisecond {
+		t.Errorf("last answer at %v, want the running answers to last about 100ms", lastAnswer.Sub(start))
+	}
+}
+
+func TestAwaitResultReportsEachRunningAnswer(t *testing.T) {
+	stage := func(name string, secs int) func() (wire.ResultResponse, error) {
+		return func() (wire.ResultResponse, error) {
+			return wire.ResultResponse{Status: wire.StatusRunning, Stage: name, StageSeconds: secs}, nil
+		}
+	}
+	ask, _ := scripted(stage("setting up python 3.12", 0), stage("running python train.py", 2), reply(wire.StatusDone, ""))
+	var got []string
+	report := func(r wire.ResultResponse) { got = append(got, r.Stage) }
+
+	if _, err := awaitResult(context.Background(), fastPlan, ask, report); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"setting up python 3.12", "running python train.py"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("reported %q, want %q", got, want)
 	}
 }
 
@@ -91,7 +142,7 @@ func TestAwaitResultStopsWhenTheCallerCancels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
 
-	_, err := awaitResult(ctx, fastPlan, ask)
+	_, err := awaitResult(ctx, fastPlan, ask, nil)
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrAwaitTimeout) {
 		t.Errorf("err = %v, want plain cancellation, not a timeout", err)
 	}

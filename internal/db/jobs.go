@@ -67,7 +67,7 @@ type JobFile struct {
 }
 
 // how long after sending a job we first go back and ask about it
-// e.g. sent at 09:00, first check at 09:10; the live wait covers those 10 minutes
+// e.g. sent at 09:00, first check at 09:10, in `up` or the dashboard; `job send` waits on its own while the peer answers
 const FirstCheckAfter = 10 * time.Minute
 
 // no matching job, including one that belongs to a different peer

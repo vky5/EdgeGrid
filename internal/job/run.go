@@ -23,6 +23,7 @@ import (
 //	fail exits 3 after writing half a model.pt                → failed, folder removed
 //	node shuts down mid-run                                   → lost, folder removed
 func (r *Runner) runJob(t *wire.Job, label string) {
+	defer r.stage.clear(t.ID)
 	outDir, err := resultsDirFor(r.node.DataDir(), t.ID)
 	if err == nil {
 		err = os.MkdirAll(outDir, 0o700)
@@ -39,10 +40,12 @@ func (r *Runner) runJob(t *wire.Job, label string) {
 	if dir, err = jobDirFor(r.node.DataDir(), t.ID); err == nil {
 		if t.Env != nil {
 			log.Printf("job: %q (kind=%s) from %s: setting up %s %s", t.ID, t.Kind, label, t.Env.Kind, t.Env.Version)
+			r.stage.set(t.ID, setupStage(t.Env), time.Now())
 		}
 		command, env, err = commandFor(r.runCtx, t, dir)
 	}
 	if err == nil {
+		r.stage.set(t.ID, runStage(t.Run), time.Now())
 		out, err = runCommand(r.runCtx, dir, command, outDir, env)
 	}
 	if err != nil {

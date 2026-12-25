@@ -17,6 +17,7 @@ type Runner struct {
 	workers int // how many sent jobs are checked on at once, e.g. 5; read by Start
 
 	jobSlot slot
+	stage   jobStage // what the running job is doing, for the sender's result asks
 	// job IDs whose result files are downloading right now, so two goroutines never fetch the same job
 	// the two ways that can happen are written out on fetchResultFiles
 	fetching sync.Map

@@ -124,3 +124,25 @@ func TestShutdownDuringEnvBuildLosesTheJob(t *testing.T) {
 		t.Error("the job's command ran after shutdown")
 	}
 }
+
+// while uv builds the env, the sender is told so
+func TestResultShowsTheSetupStageDuringEnvBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake uv is a shell script")
+	}
+	n, _ := nodeForJobs(t)
+	withFakeUV(t, "#!/bin/sh\nexec sleep 30\n")
+	trust(t, n, "friend")
+	tk, src := testJob(t, n, "write")
+	tk.Env = &wire.Env{Kind: "python", Version: "3.12"}
+
+	if err := sendJob(t, n, "friend", tk, src, 0); err != nil {
+		t.Fatal(err)
+	}
+	resp := waitForStage(t, n, tk.ID)
+	n.stopRuns()
+	n.runs.Wait() // before the fake uv's cleanup puts envRoot back, which the build still reads
+	if resp.Status != wire.StatusRunning || resp.Stage != "setting up python 3.12" {
+		t.Errorf("resp = %+v, want running with stage \"setting up python 3.12\"", resp)
+	}
+}
