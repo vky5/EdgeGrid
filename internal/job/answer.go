@@ -52,7 +52,7 @@ func (r *Runner) receiveResult(from node.From, conn net.Conn) {
 // so a peer can't guess IDs
 //
 // on bravo; job 3f2b8c1e-… was sent by alpha5-297b (nK7xQ2CNTRL)
-//	lookupResult("3f2b8c1e-…", "nK7xQ2CNTRL")   → {Status: "running"} while it runs
+//	lookupResult("3f2b8c1e-…", "nK7xQ2CNTRL")   → {Status: "running", Stage: "setting up python 3.12", StageSeconds: 372} while it runs
 //	lookupResult("3f2b8c1e-…", "nK7xQ2CNTRL")   → {Status: "done", Output: "hello world\n"} after
 //	lookupResult("a7d40e19-…", "nK7xQ2CNTRL")   → {Status: "done", Output: "epoch 10 loss 0.021\n",
 //	                                               Files: [{model.pt 10485760 9f2c41…}]} for a run that left a file
@@ -75,6 +75,9 @@ func (r *Runner) lookupResult(jobID, requester string) wire.ResultResponse {
 		Status: wire.ResultStatus(rec.Status),
 		Output: rec.Output,
 		Error:  rec.Error,
+	}
+	if resp.Status == wire.StatusRunning {
+		resp.Stage, resp.StageSeconds = r.stage.get(jobID, time.Now())
 	}
 	for _, f := range rec.Files {
 		resp.Files = append(resp.Files, wire.ResultFile{Name: f.Name, Size: f.Size, SHA256: f.SHA256})

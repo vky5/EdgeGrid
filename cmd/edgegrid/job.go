@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/job"
@@ -136,7 +137,8 @@ func runJobSend(t *wire.Job, jobDir string) {
 	}
 	fmt.Printf("accepted by %s, waiting for the result (Ctrl+C stops waiting, not the job)\n", peer.Hostname)
 
-	resp, err := jobs.AwaitResult(ctx, peer, t.ID)
+	progress := &stagePrinter{out: os.Stderr}
+	resp, err := jobs.AwaitResult(ctx, peer, t.ID, progress.report)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = errors.New("stopped waiting")
@@ -157,6 +159,50 @@ func runJobSend(t *wire.Job, jobDir string) {
 			fmt.Fprintf(os.Stderr, "  %s  %d bytes\n", f.Name, f.Size)
 		}
 	}
+}
+
+// how often the same stage is shown again while it lasts
+const stageRepeat = time.Minute
+
+// prints what the other node says the job is doing, on stderr so the job's output can still be piped
+// a new stage is printed at once; the same stage again only once a minute, with how long it has taken
+//
+//	answers every 10s                                 printed
+//	"setting up python 3.12", 0s                      setting up python 3.12
+//	"setting up python 3.12", 10s … 50s               (nothing)
+//	"setting up python 3.12", 60s                     setting up python 3.12 (1m so far)
+//	"running python train.py", 4s                     running python train.py
+//	no stage, from a node older than stages           (nothing)
+type stagePrinter struct {
+	out       io.Writer
+	stage     string // the stage printed last
+	printedAt int    // its seconds when it was last printed
+}
+
+func (p *stagePrinter) report(resp wire.ResultResponse) {
+	switch {
+	case resp.Stage == "":
+		return
+	case resp.Stage != p.stage:
+		fmt.Fprintln(p.out, resp.Stage)
+	case time.Duration(resp.StageSeconds-p.printedAt)*time.Second >= stageRepeat:
+		fmt.Fprintf(p.out, "%s (%s so far)\n", resp.Stage, roughDuration(resp.StageSeconds))
+	default:
+		return
+	}
+	p.stage, p.printedAt = resp.Stage, resp.StageSeconds
+}
+
+// a duration cut to whole minutes once it passes one, e.g. 45 → "45s", 372 → "6m", 4380 → "1h13m"
+func roughDuration(seconds int) string {
+	d := time.Duration(seconds) * time.Second
+	switch {
+	case d < time.Minute:
+		return d.String()
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
 // what `edgegrid job send --dir ...` was asked to send

@@ -74,3 +74,39 @@ func TestRequirementsWarning(t *testing.T) {
 		}
 	}
 }
+
+// the answers job send gets every 10s, and what it prints for them
+func TestStagePrinter(t *testing.T) {
+	var out strings.Builder
+	p := &stagePrinter{out: &out}
+	for _, a := range []struct {
+		stage string
+		secs  int
+	}{
+		{"setting up python 3.12", 0},
+		{"setting up python 3.12", 10},
+		{"setting up python 3.12", 50},
+		{"setting up python 3.12", 60},
+		{"setting up python 3.12", 70},
+		{"setting up python 3.12", 125},
+		{"running python train.py", 4},
+		{"", 0}, // an older node sends no stage
+	} {
+		p.report(wire.ResultResponse{Status: wire.StatusRunning, Stage: a.stage, StageSeconds: a.secs})
+	}
+	want := "setting up python 3.12\n" +
+		"setting up python 3.12 (1m so far)\n" +
+		"setting up python 3.12 (2m so far)\n" +
+		"running python train.py\n"
+	if out.String() != want {
+		t.Errorf("printed:\n%s\nwant:\n%s", out.String(), want)
+	}
+}
+
+func TestRoughDuration(t *testing.T) {
+	for secs, want := range map[int]string{0: "0s", 45: "45s", 60: "1m", 372: "6m", 3600: "1h0m", 4380: "1h13m"} {
+		if got := roughDuration(secs); got != want {
+			t.Errorf("roughDuration(%d) = %q, want %q", secs, got, want)
+		}
+	}
+}

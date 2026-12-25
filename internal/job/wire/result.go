@@ -61,6 +61,8 @@ type ResultRequest struct {
 // Output and Files are set only for done, Error only for failed and lost
 //
 //	{"status":"running"}                                      // still going, ask again later
+//	{"status":"running","stage":"setting up python 3.12","stage_seconds":372}
+//	                                                          // building the env for 6m12s; an older node sends no stage
 //	{"status":"done","output":"aGVsbG8gd29ybGQK"}             // kind hello printed "hello world\n" (base64 on the wire)
 //	{"status":"done","output":"ZXBvY2ggMTAgbG9zcyAwLjAyMQo=", // train printed "epoch 10 loss 0.021\n" and left two files
 //	 "files":[{"name":"model.pt","size":10485760,"sha256":"9f2c41…"},
@@ -74,6 +76,11 @@ type ResultResponse struct {
 	Output []byte       `json:"output,omitempty"`
 	Error  string       `json:"error,omitempty"`
 	Files  []ResultFile `json:"files,omitempty"`
+
+	// what a running job is doing and for how long, e.g. "running python train.py" for 95 seconds
+	// seconds rather than a clock time, since the two machines' clocks can differ
+	Stage        string `json:"stage,omitempty"`
+	StageSeconds int    `json:"stage_seconds,omitempty"`
 }
 
 // nil for a successful run, otherwise why the job gave no output
@@ -120,7 +127,8 @@ func (r ResultResponse) Err() error {
 //	{"status":"running|done|failed|lost",
 //	 "output":"<base64>",   only when done, at most 64KB before encoding
 //	 "error":"<text>",      only when failed or lost
-//	 "files":[{"name","size","sha256"}, …]}   only when done and the run left files
+//	 "files":[{"name","size","sha256"}, …],   only when done and the run left files
+//	 "stage":"<text>", "stage_seconds":<n>}   only when running, and only from nodes that report it
 //
 // a missing job and someone else's both get lost with NoRecord, so a peer can't guess IDs
 
