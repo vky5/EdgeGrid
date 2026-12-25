@@ -14,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/edgegrid/edgegrid/internal/db"
 	"github.com/edgegrid/edgegrid/internal/discovery"
 	"github.com/edgegrid/edgegrid/internal/job"
 	"github.com/edgegrid/edgegrid/internal/job/wire"
 	"github.com/edgegrid/edgegrid/internal/node"
 	"github.com/edgegrid/edgegrid/internal/profile"
+	"github.com/edgegrid/edgegrid/internal/tui/dashboard"
 )
 
 // how `job send` is used, printed with any mistake in its arguments
@@ -47,27 +49,13 @@ func sendJobFromArgs(args []string) {
 		fmt.Fprintf(os.Stderr, "%v\n%s\n", err, jobSendUsage)
 		os.Exit(1)
 	}
-	files, err := wire.ListFiles(j.dir)
+	t, err := job.NewFolderJob(j.dir, j.kind, j.run, j.env)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "reading %s: %v\n", j.dir, err)
-		os.Exit(1)
-	}
-	t, err := wire.New(j.kind, j.run)
-	if err != nil {
-		log.Fatalf("building job: %v", err)
-	}
-	t.Files = files
-	t.Env = j.env
-	if err := job.CheckEnv(t.Env); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	if warning := requirementsWarning(files, j.env); warning != "" {
+	if warning := requirementsWarning(t.Files, j.env); warning != "" {
 		fmt.Fprintln(os.Stderr, warning)
-	}
-	if err := t.Validate(); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
 	}
 	runJobSend(t, j.dir)
 }
@@ -103,47 +91,23 @@ func runJobSend(t *wire.Job, jobDir string) {
 	jobs := job.New(nodeAgent, cfg.JobCheckWorkers)
 	defer jobs.Close()
 
-	lc, err := nodeAgent.LocalClient()
-	if err != nil {
-		log.Fatalf("local client: %v", err)
-	}
-
-	peers, err := discovery.Snapshot(ctx, lc)
-	if err != nil {
-		log.Fatalf("peer snapshot: %v", err)
-	}
-
-	var online []discovery.Peer
-	for _, p := range peers {
-		if p.Online {
-			online = append(online, p)
-		}
-	}
-	if len(online) == 0 {
-		fmt.Fprintln(os.Stderr, "no online peers to dispatch to")
-		os.Exit(1)
-	}
-
-	var total int64
-	for _, f := range t.Files {
-		total += f.Size
-	}
-	fmt.Printf("dispatching job %s (%s, %d file(s), %.1f MiB) to %d peer(s)...\n",
-		t.ID, t.Kind, len(t.Files), float64(total)/(1<<20), len(online))
-	peer, err := jobs.Dispatch(ctx, online, t, jobDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dispatch failed: %v\n", err)
-		os.Exit(1)
-	}
-	fmt.Printf("accepted by %s, waiting for the result (Ctrl+C stops waiting, not the job)\n", peer.Hostname)
-
 	progress := &stagePrinter{out: os.Stderr}
-	resp, err := jobs.AwaitResult(ctx, peer, t.ID, progress.report)
+	peer, resp, err := jobs.Send(ctx, t, jobDir, job.SendSteps{
+		Dispatching: func(t *wire.Job, peers int) {
+			var total int64
+			for _, f := range t.Files {
+				total += f.Size
+			}
+			fmt.Printf("dispatching job %s (%s, %d file(s), %.1f MiB) to %d peer(s)...\n",
+				t.ID, t.Kind, len(t.Files), float64(total)/(1<<20), peers)
+		},
+		Accepted: func(peer discovery.Peer) {
+			fmt.Printf("accepted by %s, waiting for the result (Ctrl+C stops waiting, not the job)\n", peer.Hostname)
+		},
+		Running: progress.report,
+	})
 	if err != nil {
-		if ctx.Err() != nil {
-			err = errors.New("stopped waiting")
-		}
-		fmt.Fprintf(os.Stderr, "%v: job %s may still be running on %s\n", err, t.ID, peer.Hostname)
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	if err := resp.Err(); err != nil {
@@ -159,6 +123,38 @@ func runJobSend(t *wire.Job, jobDir string) {
 			fmt.Fprintf(os.Stderr, "  %s  %d bytes\n", f.Name, f.Size)
 		}
 	}
+}
+
+// connects the dashboard's Jobs tab to this node's job runner and job database
+// the tab sends through the same jobs.Send as `job send`, so both travel the same path
+func dashboardJobs(jobs *job.Runner, store *db.Store) dashboard.JobsFuncs {
+	f := dashboard.JobsFuncs{
+		Send: func(ctx context.Context, dir string, run []string, env *wire.Env, progress func(dashboard.JobProgress)) (dashboard.JobOutcome, error) {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return dashboard.JobOutcome{}, err
+			}
+			t, err := job.NewFolderJob(abs, filepath.Base(abs), run, env)
+			if err != nil {
+				return dashboard.JobOutcome{}, err
+			}
+			var peerName string
+			peer, resp, err := jobs.Send(ctx, t, abs, job.SendSteps{
+				Accepted: func(p discovery.Peer) {
+					peerName = p.Hostname
+					progress(dashboard.JobProgress{JobID: t.ID, Peer: peerName})
+				},
+				Running: func(r wire.ResultResponse) {
+					progress(dashboard.JobProgress{JobID: t.ID, Peer: peerName, Stage: r.Stage, StageSeconds: r.StageSeconds})
+				},
+			})
+			return dashboard.JobOutcome{JobID: t.ID, Peer: peer.Hostname, Result: resp, ResultsDir: jobs.ResultsDir(t.ID)}, err
+		},
+	}
+	if store != nil {
+		f.Recent = store.RecentJobs
+	}
+	return f
 }
 
 // how often the same stage is shown again while it lasts

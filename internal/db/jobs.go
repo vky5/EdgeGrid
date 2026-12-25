@@ -200,13 +200,36 @@ func (s *Store) ReceivedJobFor(jobID, requesterID string) (JobRecord, error) {
 //	slower   running   next check 10:20   not yet
 //	big      done                         never
 func (s *Store) DueSentJobs(now time.Time, limit int) ([]JobRecord, error) {
-	rows, err := s.db.Query(
+	out, err := s.jobRows(
 		`SELECT `+jobColumns+` FROM jobs
 		 WHERE role = ? AND status = ? AND next_check_at <= ?
 		 ORDER BY next_check_at LIMIT ?`,
 		RoleSent, JobRunning, now.UTC().Unix(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: list due jobs: %w", err)
+	}
+	return out, nil
+}
+
+// the newest jobs on this node, both the ones it sent and the ones it ran for others, up to limit
+//
+//	limit 20, newest first
+//	19:25  sent      mnist-job  to anurag-gupta-nitro   done
+//	18:46  received  mnist-job  from anurag-gupta-nitro done
+//	18:40  sent      hello      to bravo                running
+func (s *Store) RecentJobs(limit int) ([]JobRecord, error) {
+	out, err := s.jobRows(`SELECT `+jobColumns+` FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("db: list recent jobs: %w", err)
+	}
+	return out, nil
+}
+
+// every row a jobColumns query returns
+func (s *Store) jobRows(query string, args ...any) ([]JobRecord, error) {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -218,10 +241,7 @@ func (s *Store) DueSentJobs(now time.Time, limit int) ([]JobRecord, error) {
 		}
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("db: list due jobs: %w", err)
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // counts one more check on a due sent job and moves its next check to next

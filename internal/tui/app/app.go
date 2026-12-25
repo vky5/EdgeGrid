@@ -62,6 +62,12 @@ func (a App) WithTrust(t dashboard.TrustFuncs) App {
 	return a
 }
 
+// connects the Jobs tab to sending jobs and to the job database
+func (a App) WithJobs(j dashboard.JobsFuncs) App {
+	a.dashboard = a.dashboard.WithJobs(j)
+	return a
+}
+
 // connects the History tab to this node's transfer database
 func (a App) WithHistory(h dashboard.HistoryFuncs) App {
 	a.dashboard = a.dashboard.WithHistory(h)

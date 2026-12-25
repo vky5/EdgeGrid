@@ -30,6 +30,7 @@ type tab int
 const (
 	tabOverview tab = iota
 	tabPeers
+	tabJobs
 	tabHistory
 	tabTokens
 )
@@ -45,6 +46,7 @@ type Dashboard struct {
 
 	overview overviewModel
 	peers    peersModel
+	jobs     jobsModel
 	history  historyModel
 	tokens   tokensModel
 
@@ -60,6 +62,7 @@ func New(nodeID, tailscaleIP, dataDir string, tsClient *tailscaleapi.Client, lc 
 		tab:       tabOverview,
 		overview:  newOverviewModel(nodeID, tailscaleIP),
 		peers:     newPeersModel(lc, send, transfers),
+		jobs:      newJobsModel(dataDir),
 		history:   newHistoryModel(HistoryFuncs{}),
 	}
 	if tsClient != nil {
@@ -76,6 +79,13 @@ func (d Dashboard) WithTrust(t TrustFuncs) Dashboard {
 	return d
 }
 
+// connects the Jobs tab to sending jobs and to the job database
+func (d Dashboard) WithJobs(j JobsFuncs) Dashboard {
+	d.jobs.funcs = j
+	d.jobs = d.jobs.refresh()
+	return d
+}
+
 // connects the History tab to this node's transfer database
 func (d Dashboard) WithHistory(h HistoryFuncs) Dashboard {
 	d.history.funcs = h
@@ -88,6 +98,7 @@ func (d *Dashboard) resize() {
 	d.overview.width = d.width
 	d.overview.height = h
 	d.peers = d.peers.WithSize(d.width, h)
+	d.jobs = d.jobs.WithSize(d.width, h)
 	d.history = d.history.WithSize(d.width, h)
 	d.tokens = d.tokens.WithSize(d.width, h)
 }
@@ -95,7 +106,7 @@ func (d *Dashboard) resize() {
 // whether a text field has the keyboard, e.g. Peers while a file path is typed
 // so App doesn't treat the keys as its own shortcuts
 func (d Dashboard) CapturesTextInput() bool {
-	return d.tab == tabPeers && d.peers.capturesTextInput()
+	return (d.tab == tabPeers && d.peers.capturesTextInput()) || (d.tab == tabJobs && d.jobs.capturesTextInput())
 }
 
 // the help line App shows in the footer
@@ -105,13 +116,15 @@ func (d Dashboard) HelpText() string {
 		return "m mint   c copy+hide   esc hide   r revoke   tab switch   / command   q quit"
 	case tabPeers:
 		return d.peers.helpText()
+	case tabJobs:
+		return d.jobs.helpText()
 	default:
 		return "Tab switch tabs   /logs   / command   q quit"
 	}
 }
 
 func (d Dashboard) getTabNames() []string {
-	names := []string{"Overview", "Peers", "History"}
+	names := []string{"Overview", "Peers", "Jobs", "History"}
 	if d.hasTokens {
 		names = append(names, "Tokens")
 	}
@@ -119,7 +132,7 @@ func (d Dashboard) getTabNames() []string {
 }
 
 func (d Dashboard) Init() tea.Cmd {
-	return tea.Batch(refreshCmd(), d.peers.Init(), d.history.Init())
+	return tea.Batch(refreshCmd(), d.peers.Init(), d.jobs.Init(), d.history.Init())
 }
 
 func (d Dashboard) Update(msg tea.Msg) (Dashboard, tea.Cmd) {
@@ -135,6 +148,8 @@ func (d Dashboard) Update(msg tea.Msg) (Dashboard, tea.Cmd) {
 		case tabOverview:
 			d.tab = tabPeers
 		case tabPeers:
+			d.tab = tabJobs
+		case tabJobs:
 			d.tab = tabHistory
 		case tabHistory:
 			if d.hasTokens {
@@ -155,9 +170,9 @@ func (d Dashboard) Update(msg tea.Msg) (Dashboard, tea.Cmd) {
 		return d, refreshCmd()
 	}
 
-	// handled whatever tab is showing: the Peers and History ticks would otherwise stop for good on another tab,
-	// and manifestBuiltMsg and blobSentMsg arrive only once, so switching tabs mid-hash
-	// or mid-transfer would throw the result away
+	// handled whatever tab is showing: the Peers, Jobs and History ticks would otherwise stop for good on another tab,
+	// and manifestBuiltMsg, blobSentMsg and the job messages arrive only once, so switching tabs mid-hash,
+	// mid-transfer or mid-job would throw the result away
 	switch msg.(type) {
 	case peersRefreshMsg, manifestBuiltMsg, blobSentMsg, transferTickMsg:
 		var cmd tea.Cmd
@@ -167,6 +182,10 @@ func (d Dashboard) Update(msg tea.Msg) (Dashboard, tea.Cmd) {
 		var cmd tea.Cmd
 		d.history, cmd = d.history.Update(msg)
 		return d, cmd
+	case jobsRefreshMsg, jobProgressMsg, jobDoneMsg, folderScannedMsg:
+		var cmd tea.Cmd
+		d.jobs, cmd = d.jobs.Update(msg)
+		return d, cmd
 	}
 
 	var cmd tea.Cmd
@@ -175,6 +194,8 @@ func (d Dashboard) Update(msg tea.Msg) (Dashboard, tea.Cmd) {
 		d.tokens, cmd = d.tokens.Update(msg)
 	case tabPeers:
 		d.peers, cmd = d.peers.Update(msg)
+	case tabJobs:
+		d.jobs, cmd = d.jobs.Update(msg)
 	case tabHistory:
 		d.history, cmd = d.history.Update(msg)
 	default:
@@ -195,6 +216,8 @@ func (d Dashboard) View() string {
 		content = d.tokens.View()
 	case tabPeers:
 		content = d.peers.View()
+	case tabJobs:
+		content = d.jobs.View()
 	case tabHistory:
 		content = d.history.View()
 	default:
@@ -212,6 +235,7 @@ func (d Dashboard) View() string {
 		var s string
 		active := (name == "Overview" && d.tab == tabOverview) ||
 			(name == "Peers" && d.tab == tabPeers) ||
+			(name == "Jobs" && d.tab == tabJobs) ||
 			(name == "History" && d.tab == tabHistory) ||
 			(name == "Tokens" && d.tab == tabTokens)
 		if active {

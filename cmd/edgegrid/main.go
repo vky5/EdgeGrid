@@ -193,7 +193,8 @@ func runDashboard() {
 		}
 		return out
 	}).WithTrust(dashboard.TrustFuncs{List: files.TrustedPeers, Set: files.SetTrust}).
-		WithHistory(dashboard.HistoryFuncs{Totals: files.HistoryTotals, Recent: files.RecentTransfers})
+		WithHistory(dashboard.HistoryFuncs{Totals: files.HistoryTotals, Recent: files.RecentTransfers}).
+		WithJobs(dashboardJobs(jobs, nodeAgent.DB()))
 
 	p := tea.NewProgram(a, tea.WithAltScreen())
 	finalModel, err := p.Run()
